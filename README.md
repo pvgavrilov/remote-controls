@@ -65,6 +65,7 @@ macOS may block a downloaded copy from opening.
 | Command + Up / Down | Document start / end with Ctrl + Home / End |
 | Command + [ / ] | Back / forward with Alt + Left / Right |
 | Command + E | File Explorer with Win + E |
+| Command + Space (optional, after v0.8) | Open Start with Ctrl + Escape and ignore Command alone |
 | Command + Shift + Escape | Task Manager with Ctrl + Shift + Escape |
 | Command + Q (optional) | Close active window with Alt + F4 |
 | Command + M (optional) | Restore or minimize with Win + Down |
@@ -74,7 +75,7 @@ macOS may block a downloaded copy from opening.
 
 ### Keyboard shortcuts
 
-Open **Settings → Keyboard Shortcuts**. All 51 shortcuts have individual switches.
+Open **Settings → Keyboard Shortcuts**. All 52 shortcuts have individual switches.
 Changes persist across restarts. Optional shortcuts start off to preserve familiar Mac commands.
 
 - **Editing** includes clipboard actions, undo, redo, save, find, and print.
@@ -88,6 +89,9 @@ Changes persist across restarts. Optional shortcuts start off to preserve famili
 The groups organize the menu. Mappings apply throughout Windows App, so the
 result depends on which Windows program has focus. Zoom In accepts both
 Command + Equals and Command + Plus on a US keyboard.
+
+Enable **Windows → ⌘Space Start Menu Instead of ⌘ Alone** to replace Spotlight
+while the selected remote client is active. A custom ⌘Space mapping takes priority.
 
 Hold Command and tap Tab to cycle through Windows apps, then release Command
 to select the app. Redo uses Ctrl + Y, which some Windows programs handle differently.

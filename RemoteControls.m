@@ -446,6 +446,7 @@ typedef struct {
     BOOL optIn;
 } Shortcut;
 
+static NSString *const StartMenuKey = @"MapStartMenu";
 static const Shortcut shortcuts[] = {
     {kVK_ANSI_A, NO, NO, @"MapSelectAll", @"⌘A   Select All", @"Editing", 0, 0, NO},
     {kVK_ANSI_C, NO, NO, @"MapCopy", @"⌘C   Copy", @"Editing", 0, 0, NO},
@@ -491,6 +492,7 @@ static const Shortcut shortcuts[] = {
     {kVK_ANSI_M, NO, NO, @"Minimize", @"⌘M   Restore or Minimize", @"Windows", kVK_DownArrow, kCGEventFlagMaskCommand, YES},
     {kVK_ANSI_4, YES, NO, @"Capture", @"⇧⌘4   Capture Screen", @"Windows", kVK_ANSI_S, kCGEventFlagMaskCommand | kCGEventFlagMaskShift, YES},
     {kVK_ANSI_E, NO, NO, @"Explorer", @"⌘E   File Explorer", @"Windows", kVK_ANSI_E, kCGEventFlagMaskCommand, NO},
+    {kVK_Space, NO, NO, StartMenuKey, @"⌘Space   Start Menu Instead of ⌘ Alone", @"Windows", kVK_Escape, kCGEventFlagMaskControl, YES},
     {kVK_Escape, YES, NO, @"TaskManager", @"⇧⌘Esc   Task Manager", @"Windows", kVK_Escape, kCGEventFlagMaskControl | kCGEventFlagMaskShift, NO},
     {kVK_LeftArrow, YES, NO, @"SnapLeft", @"⇧⌘←   Snap Left", @"Window Snapping", kVK_LeftArrow, kCGEventFlagMaskCommand, YES},
     {kVK_RightArrow, YES, NO, @"SnapRight", @"⇧⌘→   Snap Right", @"Window Snapping", kVK_RightArrow, kCGEventFlagMaskCommand, YES},
@@ -650,7 +652,11 @@ static CGEventRef HandleKey(CGEventTapProxy proxy, CGEventType type,
             return NULL;
         }
         if (!modifierTarget) return event;
-        if (bareNavigation) {
+        // A pending Command with no mapped chord would otherwise be
+        // replayed on release and open Start in the remote session.
+        BOOL suppressCommand = !mappedModifier && sourceFlag == kCGEventFlagMaskCommand &&
+            [NSUserDefaults.standardUserDefaults boolForKey:ProfileKey(StartMenuKey)];
+        if (bareNavigation || suppressCommand) {
             FinishModifier(mods);
             return NULL;
         }
@@ -1041,6 +1047,7 @@ static NSString *ProfileName(void) {
         item.tag = i;
         item.state = [NSUserDefaults.standardUserDefaults boolForKey:ProfileKey(entry->preference)]
             ? NSControlStateValueOn : NSControlStateValueOff;
+        if (entry->key == kVK_Space) item.toolTip = @"Ignore Command alone and send Ctrl + Escape for ⌘Space. This replaces Spotlight while the remote app is active.";
         if (entry->key == kVK_Tab) item.toolTip = @"Command + Tab and Shift + Command + Tab stay on the Mac during the focus delay.";
         [self addCheckboxToItem:item];
     }
