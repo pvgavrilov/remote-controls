@@ -8,16 +8,19 @@
 
 static NSString *const RemoteBundleID = @"com.microsoft.rdc.macos";
 static const float SwipeDistance = 0.16f;
+static const float PinchDistance = 0.050f;
+static const double ContactGap = 0.09;
 static const float AxisRatio = 1.5f;
 static const CGEventFlags ShortcutModifiers = kCGEventFlagMaskCommand |
     kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
 
-typedef NS_ENUM(NSInteger, Swipe) { SwipeUp, SwipeDown, SwipeLeft, SwipeRight, SwipeCount };
+typedef NS_ENUM(NSInteger, Swipe) { SwipeUp, SwipeDown, SwipeLeft, SwipeRight, SpreadOut, PinchIn, SwipeCount };
 
 static NSString *const SideSwipeKey = @"SwipeSides";
 static NSString *const SwipeKeys[SwipeCount] = {
     [SwipeUp] = @"SwipeUp", [SwipeDown] = @"SwipeDown",
-    [SwipeLeft] = SideSwipeKey, [SwipeRight] = SideSwipeKey
+    [SwipeLeft] = SideSwipeKey, [SwipeRight] = SideSwipeKey,
+    [SpreadOut] = @"SpreadOut", [PinchIn] = @"PinchIn"
 };
 static BOOL SwipeEnabled(Swipe swipe) {
     return [NSUserDefaults.standardUserDefaults boolForKey:SwipeKeys[swipe]];
@@ -80,42 +83,85 @@ static void RecordActivation(BOOL windowsFront, NSTimeInterval now) {
     macSwitcherUntil = ticks ? now + ticks / 10.0 : 0;
 }
 
-static atomic_bool fourContacts;
-static atomic_int verticalDirection;
+static atomic_int contactCountNow;
+static NSString *const FollowKey = @"FollowMacSwipeCounts";
+static atomic_int verticalDirection, radialDirection;
+static atomic_int horizontalCounts, verticalCounts;
+
+// Trackpad preferences are undocumented. The value 2 enables a system
+// swipe. Three-finger mode can leave four-finger recognition enabled too.
+static int SwipeCounts(NSDictionary *prefs, NSString *axis) {
+    NSNumber *three = prefs[[NSString stringWithFormat:@"TrackpadThreeFinger%@SwipeGesture", axis]];
+    NSNumber *four = prefs[[NSString stringWithFormat:@"TrackpadFourFinger%@SwipeGesture", axis]];
+    if (!three && !four) return 1 << 4;
+    return ((three.integerValue == 2 && ![prefs[@"TrackpadThreeFingerDrag"] boolValue]) ? 1 << 3 : 0)
+        | ((four.integerValue == 2 || !four) ? 1 << 4 : 0);
+}
+
+static void ReadSwipeSettings(void) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSDictionary *prefs = nil;
+    if ([defaults boolForKey:FollowKey]) {
+        prefs = [defaults persistentDomainForName:@"com.apple.AppleMultitouchTrackpad"];
+        if (!prefs.count) prefs = [defaults persistentDomainForName:@"com.apple.driver.AppleBluetoothMultitouch.trackpad"];
+    }
+    atomic_store(&horizontalCounts, SwipeCounts(prefs, @"Horiz"));
+    atomic_store(&verticalCounts, SwipeCounts(prefs, @"Vert"));
+}
+
+static BOOL PinchContactCount(int count) {
+    return count >= 3 && count <= 5;
+}
+
+static BOOL MatchesAxis(int axis, int count) {
+    if (axis == 3) return PinchContactCount(count);
+    if (count != 3 && count != 4) return NO;
+    int counts = axis == 1 ? atomic_load(&horizontalCounts) : atomic_load(&verticalCounts);
+    return (counts & (1 << count)) != 0;
+}
+
+static NSString *CountDescription(int counts) {
+    if (counts == (1 << 3)) return @"3";
+    if (counts == (1 << 4)) return @"4";
+    return counts ? @"3 or 4" : @"off";
+}
+
 static unsigned int contactCount, dockCount, blockedCount, sentCount;
+static unsigned int spreadCount, pinchCount;
 static void ReportGestures(void) {
     NSString *summary = [NSString stringWithFormat:
-        @"Four-finger starts %u · Dock swipes %u · Filtered %u · Shortcuts sent %u",
-        contactCount, dockCount, blockedCount, sentCount];
+        @"Gesture starts %u · Dock swipes %u · Filtered %u · Shortcuts sent %u · Spread %u · Pinch %u",
+        contactCount, dockCount, blockedCount, sentCount, spreadCount, pinchCount];
     [NSUserDefaults.standardUserDefaults setObject:summary forKey:@"GestureStatus"];
 }
 
 // Undocumented Dock swipe fields, as described by github.com/oomol-lab/dockswipe.
 // Decide once at the start so we never drop just the end of a Mac transition.
-static BOOL FilterDockSwipe(int axis, int phase, BOOL remote, BOOL four) {
-    static BOOL filtered;
-    if (axis != 1 && axis != 2) return NO;
+static BOOL FilterDockSwipe(int axis, int phase, BOOL remote, BOOL eligible) {
+    static BOOL filtered[4];
+    if (axis < 1 || axis > 3) return NO;
     if (phase == 1) {
-        // Both horizontal directions share a switch. Only vertical swipes
-        // need a direction estimate before the shortcut threshold is reached.
         BOOL mapped;
         if (axis == 1) {
             mapped = [NSUserDefaults.standardUserDefaults boolForKey:SideSwipeKey];
         } else {
-            int direction = atomic_load(&verticalDirection);
-            mapped = direction < 0 ? SwipeEnabled(SwipeDown) :
-                direction > 0 ? SwipeEnabled(SwipeUp) :
-                (SwipeEnabled(SwipeDown) && SwipeEnabled(SwipeUp));
+            // The Dock starts tracking before the shortcut threshold is reached.
+            int direction = axis == 3 ? atomic_load(&radialDirection) : atomic_load(&verticalDirection);
+            Swipe negative = axis == 3 ? PinchIn : SwipeDown;
+            Swipe positive = axis == 3 ? SpreadOut : SwipeUp;
+            mapped = direction < 0 ? SwipeEnabled(negative) :
+                direction > 0 ? SwipeEnabled(positive) :
+                (SwipeEnabled(negative) && SwipeEnabled(positive));
         }
-        filtered = remote && four && atomic_load(&contactStart) >= macSwitcherUntil && mapped;
+        filtered[axis] = remote && eligible && atomic_load(&contactStart) >= macSwitcherUntil && mapped;
         if (remote) {
             dockCount++;
-            if (filtered) blockedCount++;
+            if (filtered[axis]) blockedCount++;
             ReportGestures();
         }
     }
-    BOOL drop = filtered;
-    if (phase == 4 || phase == 8) filtered = NO;
+    BOOL drop = filtered[axis];
+    if (phase == 4 || phase == 8) filtered[axis] = NO;
     return drop;
 }
 
@@ -158,52 +204,89 @@ static void SendKey(pid_t pid, CGKeyCode key, CGEventFlags flags, CGEventFlags h
     ChangeModifiers(pid, flags, held);
 }
 
+typedef struct {
+    float x, y, radius;
+} ContactGeometry;
+
+static ContactGeometry Geometry(const MTContact *contacts, int count) {
+    ContactGeometry g = {0};
+    for (int i = 0; i < count; i++) {
+        MTPoint p = contacts[i].normalized.position;
+        g.x += p.x / count;
+        g.y += p.y / count;
+    }
+    for (int i = 0; i < count; i++) {
+        MTPoint p = contacts[i].normalized.position;
+        g.radius += hypotf(p.x - g.x, p.y - g.y) / count;
+    }
+    return g;
+}
+
 static int ReadContacts(void *device, MTContact *contacts, int count,
                         double timestamp, int frame) {
     static void *activeDevice;
-    static float startX, startY;
+    static ContactGeometry previous;
+    static float dx, dy, dr;
+    static double lastSample;
     static BOOL fired;
-    if (count != 4 || !contacts) {
+    if (!contacts || !PinchContactCount(count)) {
         if (activeDevice == device) {
-            activeDevice = NULL;
-            atomic_store(&fourContacts, false);
+            atomic_store(&contactCountNow, 0);
+            // A brief drop to two contacts can occur when fingertips meet.
+            // Never count movement during a two-finger zoom.
+            if (!contacts || count != 2 || timestamp - lastSample > ContactGap)
+                activeDevice = NULL;
         }
         return 0;
     }
-    float x = 0, y = 0;
-    for (int index = 0; index < count; index++) {
-        x += contacts[index].normalized.position.x / 4;
-        y += contacts[index].normalized.position.y / 4;
-    }
-    if (activeDevice != device) {
+    ContactGeometry current = Geometry(contacts, count);
+    int previousCount = atomic_load(&contactCountNow);
+    BOOL newGesture = activeDevice != device ||
+        (!previousCount && timestamp - lastSample > ContactGap);
+    lastSample = timestamp;
+    if (newGesture || previousCount != count) {
+        // Changing the number of fingers moves the centroid without actual
+        // motion. Rebase geometry, keeping the distance already travelled.
+        previous = current;
         activeDevice = device;
-        atomic_store(&verticalDirection, 0);
-        atomic_store(&contactStart, NSProcessInfo.processInfo.systemUptime);
-        atomic_store(&fourContacts, true);
+        if (newGesture) {
+            dx = dy = dr = 0;
+            fired = NO;
+            atomic_store(&radialDirection, 0);
+            atomic_store(&verticalDirection, 0);
+            atomic_store(&contactStart, NSProcessInfo.processInfo.systemUptime);
+        }
+        atomic_store(&contactCountNow, count);
+        if (!newGesture) return 0;
         dispatch_async(dispatch_get_main_queue(), ^{
             if ([controller remotePID]) {
                 contactCount++;
                 ReportGestures();
             }
         });
-        startX = x;
-        startY = y;
-        fired = NO;
         return 0;
     }
     if (fired) return 0;
-
-    float dx = x - startX, dy = y - startY;
+    dx += current.x - previous.x;
+    dy += current.y - previous.y;
+    dr += current.radius - previous.radius;
+    previous = current;
     // The Dock starts tracking before the full shortcut threshold.
     if (fabsf(dy) > 0.002f) atomic_store(&verticalDirection, dy < 0 ? -1 : 1);
+    if (fabsf(dr) > 0.002f) atomic_store(&radialDirection, dr < 0 ? -1 : 1);
     Swipe swipe;
-    if (fabsf(dy) > SwipeDistance && fabsf(dy) > fabsf(dx) * AxisRatio) {
+    if (fabsf(dr) > PinchDistance && fabsf(dr) > 0.5f * hypotf(dx, dy)) {
+        swipe = dr > 0 ? SpreadOut : PinchIn;
+    } else if (fabsf(dy) > SwipeDistance && fabsf(dy) > fabsf(dx) * AxisRatio) {
         swipe = dy > 0 ? SwipeUp : SwipeDown;
     } else if (fabsf(dx) > SwipeDistance && fabsf(dx) > fabsf(dy) * AxisRatio) {
         swipe = dx < 0 ? SwipeLeft : SwipeRight;
     } else {
         return 0;
     }
+    int axis = swipe == SwipeUp || swipe == SwipeDown ? 2 :
+               swipe == SwipeLeft || swipe == SwipeRight ? 1 : 3;
+    if (!MatchesAxis(axis, count)) return 0;
     fired = YES;
     // Capture this gesture's start before the next contact frame can replace it.
     NSTimeInterval began = atomic_load(&contactStart);
@@ -216,50 +299,85 @@ static int ReadContacts(void *device, MTContact *contacts, int count,
 typedef struct {
     CGKeyCode key;
     BOOL shift;
+    BOOL option;
     NSString *preference;
     NSString *title;
+    NSString *group;
 } Shortcut;
 
 static const Shortcut shortcuts[] = {
-    {kVK_ANSI_A, NO, @"MapSelectAll", @"⌘A   Select All"},
-    {kVK_ANSI_C, NO, @"MapCopy", @"⌘C   Copy"},
-    {kVK_ANSI_V, NO, @"MapPaste", @"⌘V   Paste"},
-    {kVK_ANSI_X, NO, @"MapCut", @"⌘X   Cut"},
-    {kVK_ANSI_Z, NO, @"MapUndo", @"⌘Z   Undo"},
-    {kVK_ANSI_Z, YES, @"MapRedo", @"⇧⌘Z   Redo"},
-    {kVK_ANSI_S, NO, @"MapSave", @"⌘S   Save"},
-    {kVK_ANSI_F, NO, @"MapFind", @"⌘F   Find"},
-    {kVK_ANSI_W, NO, @"MapCloseTab", @"⌘W   Close Tab"},
-    {kVK_ANSI_T, NO, @"MapNewTab", @"⌘T   New Tab"},
-    {kVK_ANSI_T, YES, @"MapReopenTab", @"⇧⌘T   Reopen Closed Tab"},
-    {kVK_Tab, NO, @"MapSwitchApps", @"⌘Tab   Switch Apps"}
+    {kVK_ANSI_A, NO, NO, @"MapSelectAll", @"⌘A   Select All", @"Editing"},
+    {kVK_ANSI_C, NO, NO, @"MapCopy", @"⌘C   Copy", @"Editing"},
+    {kVK_ANSI_V, NO, NO, @"MapPaste", @"⌘V   Paste", @"Editing"},
+    {kVK_ANSI_X, NO, NO, @"MapCut", @"⌘X   Cut", @"Editing"},
+    {kVK_ANSI_Z, NO, NO, @"MapUndo", @"⌘Z   Undo", @"Editing"},
+    {kVK_ANSI_Z, YES, NO, @"MapRedo", @"⇧⌘Z   Redo", @"Editing"},
+    {kVK_ANSI_S, NO, NO, @"MapSave", @"⌘S   Save", @"Editing"},
+    {kVK_ANSI_F, NO, NO, @"MapFind", @"⌘F   Find", @"Editing"},
+    {kVK_ANSI_P, NO, NO, @"MapPrint", @"⌘P   Print", @"Editing"},
+    {kVK_ANSI_L, NO, NO, @"MapAddressBar", @"⌘L   Focus Address Bar", @"Browser"},
+    {kVK_ANSI_N, NO, NO, @"MapNewWindow", @"⌘N   New Window", @"Browser"},
+    {kVK_ANSI_N, YES, NO, @"MapPrivateWindow", @"⇧⌘N   Private Window", @"Browser"},
+    {kVK_ANSI_D, NO, NO, @"MapBookmark", @"⌘D   Bookmark Page", @"Browser"},
+    {kVK_ANSI_R, NO, NO, @"MapReload", @"⌘R   Reload", @"Browser"},
+    {kVK_ANSI_R, YES, NO, @"MapHardReload", @"⇧⌘R   Hard Refresh", @"Browser"},
+    {kVK_ANSI_T, NO, NO, @"MapNewTab", @"⌘T   New Tab", @"Browser"},
+    {kVK_ANSI_T, YES, NO, @"MapReopenTab", @"⇧⌘T   Reopen Closed Tab", @"Browser"},
+    {kVK_ANSI_W, NO, NO, @"MapCloseTab", @"⌘W   Close Tab", @"Browser"},
+    {kVK_ANSI_Equal, NO, NO, @"MapZoomIn", @"⌘+   Zoom In", @"Browser"},
+    {kVK_ANSI_Minus, NO, NO, @"MapZoomOut", @"⌘−   Zoom Out", @"Browser"},
+    {kVK_ANSI_0, NO, NO, @"MapZoomReset", @"⌘0   Reset Zoom", @"Browser"},
+    {kVK_LeftArrow, NO, NO, @"MapLineStart", @"⌘←   Start of Line", @"Navigation"},
+    {kVK_RightArrow, NO, NO, @"MapLineEnd", @"⌘→   End of Line", @"Navigation"},
+    {kVK_LeftArrow, NO, YES, @"MapPreviousWord", @"⌥←   Previous Word", @"Navigation"},
+    {kVK_RightArrow, NO, YES, @"MapNextWord", @"⌥→   Next Word", @"Navigation"},
+    {kVK_ANSI_1, NO, NO, @"MapTab1", @"⌘1   Tab 1", @"Navigation"},
+    {kVK_ANSI_2, NO, NO, @"MapTab2", @"⌘2   Tab 2", @"Navigation"},
+    {kVK_ANSI_3, NO, NO, @"MapTab3", @"⌘3   Tab 3", @"Navigation"},
+    {kVK_ANSI_4, NO, NO, @"MapTab4", @"⌘4   Tab 4", @"Navigation"},
+    {kVK_ANSI_5, NO, NO, @"MapTab5", @"⌘5   Tab 5", @"Navigation"},
+    {kVK_ANSI_6, NO, NO, @"MapTab6", @"⌘6   Tab 6", @"Navigation"},
+    {kVK_ANSI_7, NO, NO, @"MapTab7", @"⌘7   Tab 7", @"Navigation"},
+    {kVK_ANSI_8, NO, NO, @"MapTab8", @"⌘8   Tab 8", @"Navigation"},
+    {kVK_ANSI_9, NO, NO, @"MapTab9", @"⌘9   Last Tab", @"Navigation"},
+    {kVK_Tab, NO, NO, @"MapSwitchApps", @"⌘Tab   Next App", @"Application Switching"},
+    {kVK_Tab, YES, NO, @"MapSwitchAppsReverse", @"⇧⌘Tab   Previous App", @"Application Switching"},
 };
 static const NSInteger shortcutCount = sizeof(shortcuts) / sizeof(shortcuts[0]);
 
 static const Shortcut *ShortcutForKey(CGKeyCode key, CGEventFlags mods) {
-    if ((mods & ~kCGEventFlagMaskShift) != kCGEventFlagMaskCommand) return NULL;
+    CGEventFlags base = mods & ~kCGEventFlagMaskShift;
+    if (base != kCGEventFlagMaskCommand && base != kCGEventFlagMaskAlternate) return NULL;
     if (key == kVK_Tab && NSProcessInfo.processInfo.systemUptime < macSwitcherUntil)
         return NULL;
     for (NSInteger i = 0; i < shortcutCount; i++) {
         const Shortcut *entry = &shortcuts[i];
         if (entry->key != key) continue;
-        if (key != kVK_Tab && entry->shift != !!(mods & kCGEventFlagMaskShift)) continue;
+        if (entry->option != (base == kCGEventFlagMaskAlternate)) continue;
+        // Accept both Command-Equals and Command-Plus on the same physical key.
+        if (key != kVK_ANSI_Equal && entry->shift != !!(mods & kCGEventFlagMaskShift)) continue;
         return [NSUserDefaults.standardUserDefaults boolForKey:entry->preference] ? entry : NULL;
     }
     return NULL;
 }
 
-// Delay Command until we know whether Windows should see Win, Alt or Ctrl.
-static pid_t commandTarget;
-static CGKeyCode commandKey;
+// Hold the initial modifier until we know what Windows should receive.
+static CGEventFlags sourceFlag;
+static BOOL bareNavigation;
+static pid_t arrowTargets[2];
+static pid_t modifierTarget;
+static CGKeyCode sourceKey;
 static CGKeyCode mappedModifier;
-static CGEventRef pendingCommand;
+static CGEventRef pendingModifier;
 
 // Windows App can distinguish left/right modifiers. Replace both the
 // generic Command bit and the device-specific bits on every chord event.
 static CGEventFlags MappedFlags(CGEventRef event, CGKeyCode modifier) {
     CGEventFlags flags = CGEventGetFlags(event);
-    flags &= ~(kCGEventFlagMaskCommand | NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK);
+    if (sourceFlag == kCGEventFlagMaskAlternate)
+        flags &= ~(kCGEventFlagMaskAlternate | NX_DEVICELALTKEYMASK | NX_DEVICERALTKEYMASK);
+    else
+        flags &= ~(kCGEventFlagMaskCommand | NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK);
     if (modifier == kVK_Option) return flags | kCGEventFlagMaskAlternate | NX_DEVICELALTKEYMASK;
     if (modifier == kVK_Control) return flags | kCGEventFlagMaskControl | NX_DEVICELCTLKEYMASK;
     return flags;
@@ -271,7 +389,7 @@ static void PostRedo(CGEventTapProxy proxy, CGEventRef original) {
     CGEventFlags held = MappedFlags(original, kVK_Control);
     CGEventFlags ctrl = held & ~(kCGEventFlagMaskShift | NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK);
     CGKeyCode shift = (held & NX_DEVICERSHIFTKEYMASK) ? kVK_RightShift : kVK_Shift;
-    CGEventRef modifier = CGEventCreateCopy(pendingCommand);
+    CGEventRef modifier = CGEventCreateCopy(pendingModifier);
     CGEventRef y = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_Y, true);
     if (modifier && y) {
         CGEventSetIntegerValueField(modifier, kCGKeyboardEventKeycode, shift);
@@ -288,19 +406,21 @@ static void PostRedo(CGEventTapProxy proxy, CGEventRef original) {
     if (y) CFRelease(y);
 }
 
-static void FinishCommand(CGEventFlags remaining) {
-    if (mappedModifier) PostKey(commandTarget, mappedModifier, NO, remaining, YES);
-    if (pendingCommand) CFRelease(pendingCommand);
-    pendingCommand = NULL;
+static void FinishModifier(CGEventFlags remaining) {
+    if (mappedModifier) PostKey(modifierTarget, mappedModifier, NO, remaining, YES);
+    if (pendingModifier) CFRelease(pendingModifier);
+    pendingModifier = NULL;
     mappedModifier = 0;
-    commandTarget = 0;
+    modifierTarget = 0;
+    sourceFlag = 0;
+    bareNavigation = NO;
 }
 
 static CGEventRef HandleKey(CGEventTapProxy proxy, CGEventType type,
                             CGEventRef event, void *context) {
     static BOOL consumeEscapeUp, consumeRedoUp;
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-        FinishCommand(0);
+        FinishModifier(0);
         consumeEscapeUp = consumeRedoUp = NO;
         CGEventTapEnable(controller.tap, true);
         return event;
@@ -310,7 +430,7 @@ static CGEventRef HandleKey(CGEventTapProxy proxy, CGEventType type,
         int axis = (int)CGEventGetIntegerValueField(event, (CGEventField)123);
         int phase = (int)CGEventGetIntegerValueField(event, (CGEventField)132);
         return FilterDockSwipe(axis, phase, [controller remotePID] != 0,
-                               atomic_load(&fourContacts)) ? NULL : event;
+                               MatchesAxis(axis, atomic_load(&contactCountNow))) ? NULL : event;
     }
     CGKeyCode key = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
     if (key == kVK_ANSI_Z && consumeRedoUp && type == kCGEventKeyUp) {
@@ -321,60 +441,87 @@ static CGEventRef HandleKey(CGEventTapProxy proxy, CGEventType type,
         if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) return NULL;
         consumeRedoUp = NO;
     }
+    int arrow = key == kVK_LeftArrow ? 0 : key == kVK_RightArrow ? 1 : -1;
     if (type == kCGEventKeyUp) {
-        if (mappedModifier && commandTarget == [controller remotePID])
+        // Match the rewritten key down even when Command is released first.
+        if (arrow >= 0 && arrowTargets[arrow]) {
+            if (arrowTargets[arrow] == [controller remotePID])
+                CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, arrow ? kVK_End : kVK_Home);
+            arrowTargets[arrow] = 0;
+        }
+        if ((mappedModifier || bareNavigation) && modifierTarget == [controller remotePID])
             CGEventSetFlags(event, MappedFlags(event, mappedModifier));
         if (key == kVK_Escape && consumeEscapeUp) { consumeEscapeUp = NO; return NULL; }
         return event;
     }
     pid_t pid = [controller remotePID];
-    if (commandTarget && commandTarget != pid) FinishCommand(0);
+    if (modifierTarget && modifierTarget != pid) FinishModifier(0);
     if (!pid) return event;
 
     CGEventFlags mods = CGEventGetFlags(event) & ShortcutModifiers;
-    CGEventFlags other = mods & ~kCGEventFlagMaskCommand;
+    if (arrow >= 0 && type == kCGEventKeyDown &&
+        !CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) arrowTargets[arrow] = 0;
+    BOOL isOption = key == kVK_Option || key == kVK_RightOption;
+    CGEventFlags physical = isOption ? kCGEventFlagMaskAlternate : kCGEventFlagMaskCommand;
+    CGEventFlags other = mods & ~(modifierTarget ? sourceFlag : physical);
     BOOL changed = type == kCGEventFlagsChanged;
-    if (changed && (key == kVK_Command || key == kVK_RightCommand)) {
-        if (mods & kCGEventFlagMaskCommand) {
+    if (changed && (key == kVK_Command || key == kVK_RightCommand || isOption) &&
+        (!modifierTarget || physical == sourceFlag)) {
+        if (mods & physical) {
+            if (isOption && !ShortcutForKey(kVK_LeftArrow, mods) && !ShortcutForKey(kVK_RightArrow, mods))
+                return event;
             if (other & ~kCGEventFlagMaskShift) return event;
-            if (!commandTarget) {
-                pendingCommand = CGEventCreateCopy(event);
-                if (!pendingCommand) return event;
-                commandKey = key;
-                commandTarget = pid;
+            if (!modifierTarget) {
+                pendingModifier = CGEventCreateCopy(event);
+                if (!pendingModifier) return event;
+                sourceFlag = physical;
+                sourceKey = key;
+                modifierTarget = pid;
             }
             return NULL;
         }
-        if (!commandTarget) return event;
+        if (!modifierTarget) return event;
+        if (bareNavigation) {
+            FinishModifier(mods);
+            return NULL;
+        }
         if (mappedModifier) {
             // Release the same modifier that replaced Command.
             CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, mappedModifier);
             CGEventSetFlags(event, MappedFlags(event, 0));
             mappedModifier = 0;
         } else {
-            CGEventTapPostEvent(proxy, pendingCommand);
+            CGEventTapPostEvent(proxy, pendingModifier);
         }
-        FinishCommand(mods);
+        FinishModifier(mods);
         return event;
     }
-    if (commandTarget) {
+    if (modifierTarget) {
         if (changed && (key == kVK_Shift || key == kVK_RightShift)) {
             CGEventSetFlags(event, MappedFlags(event, mappedModifier));
             return event;
         }
         const Shortcut *shortcut = type == kCGEventKeyDown ? ShortcutForKey(key, mods) : NULL;
-        CGKeyCode next = shortcut ? (key == kVK_Tab ? kVK_Option : kVK_Control) : 0;
+        BOOL lineJump = shortcut && arrow >= 0 && !shortcut->option;
+        CGKeyCode next = shortcut && !lineJump ? (key == kVK_Tab ? kVK_Option : kVK_Control) : 0;
         // Allow multiple shortcuts while Command stays physically held.
         if (mappedModifier && next != mappedModifier) {
-            CGEventSetFlags(pendingCommand, MappedFlags(event, 0));
-            CGEventTapPostEvent(proxy, pendingCommand);
+            CGEventSetFlags(pendingModifier, MappedFlags(event, 0));
+            CGEventTapPostEvent(proxy, pendingModifier);
             mappedModifier = 0;
+        }
+        bareNavigation = lineJump;
+        if (lineJump) {
+            arrowTargets[arrow] = pid;
+            CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, arrow ? kVK_End : kVK_Home);
+            CGEventSetFlags(event, MappedFlags(event, 0));
+            return event;
         }
         if (next) {
             if (!mappedModifier) {
-                CGEventSetIntegerValueField(pendingCommand, kCGKeyboardEventKeycode, next);
-                CGEventSetFlags(pendingCommand, MappedFlags(event, next));
-                CGEventTapPostEvent(proxy, pendingCommand);
+                CGEventSetIntegerValueField(pendingModifier, kCGKeyboardEventKeycode, next);
+                CGEventSetFlags(pendingModifier, MappedFlags(event, next));
+                CGEventTapPostEvent(proxy, pendingModifier);
                 mappedModifier = next;
             }
             if (shortcut->key == kVK_ANSI_Z && shortcut->shift) {
@@ -385,11 +532,11 @@ static CGEventRef HandleKey(CGEventTapProxy proxy, CGEventType type,
             CGEventSetFlags(event, MappedFlags(event, next));
             return event;
         }
-        // Restore normal Command behavior for other shortcuts and clicks.
-        CGEventSetIntegerValueField(pendingCommand, kCGKeyboardEventKeycode, commandKey);
-        CGEventSetFlags(pendingCommand, CGEventGetFlags(event));
-        CGEventTapPostEvent(proxy, pendingCommand);
-        FinishCommand(other);
+        // Restore normal modifier behavior for other shortcuts and clicks.
+        CGEventSetIntegerValueField(pendingModifier, kCGKeyboardEventKeycode, sourceKey);
+        CGEventSetFlags(pendingModifier, CGEventGetFlags(event));
+        CGEventTapPostEvent(proxy, pendingModifier);
+        FinishModifier(other);
     }
     if (type != kCGEventKeyDown) return event;
     if (key == kVK_Escape && mods == (kCGEventFlagMaskControl | kCGEventFlagMaskAlternate)) {
@@ -453,7 +600,13 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     if (!pid || !SwipeEnabled(swipe)) return;
     CGEventFlags held = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & ShortcutModifiers;
     sentCount++;
+    if (swipe == SpreadOut) spreadCount++;
+    if (swipe == PinchIn) pinchCount++;
     ReportGestures();
+    if (swipe == SpreadOut || swipe == PinchIn) {
+        SendKey(pid, kVK_ANSI_D, kCGEventFlagMaskCommand, held);
+        return;
+    }
     if (swipe == SwipeDown) {
         SendKey(pid, kVK_Escape, 0, held);
         return;
@@ -487,9 +640,6 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 
 - (void)updateMenu {
     self.toggle.title = self.enabled ? @"Disable" : @"Enable";
-    NSButton *toggleButton = (NSButton *)self.toggle.view.subviews.firstObject;
-    toggleButton.title = self.toggle.title;
-    toggleButton.enabled = self.tap != NULL;
     NSStatusBarButton *button = self.status.button;
     button.image = MenuIcon(self.enabled, !self.tap || !self.devices);
     button.imagePosition = NSImageOnly;
@@ -500,10 +650,14 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
         @"pid": @(NSProcessInfo.processInfo.processIdentifier),
         @"summary": [self statusSummary],
         @"delay": [NSString stringWithFormat:@"Focus delay · %@", self.delayLabel.stringValue],
-        @"swipes": [NSString stringWithFormat:@"Four-finger shortcuts · Up %@ · Down %@ · Left & Right %@",
+        @"swipes": [NSString stringWithFormat:@"Gestures · Vertical %@ · Horizontal %@ · Up %@ · Down %@ · Left & Right %@ · Spread %@ · Pinch %@",
+                     CountDescription(atomic_load(&verticalCounts)),
+                     CountDescription(atomic_load(&horizontalCounts)),
                      SwipeEnabled(SwipeUp) ? @"on" : @"off",
                      SwipeEnabled(SwipeDown) ? @"on" : @"off",
-                     SwipeEnabled(SwipeRight) ? @"on" : @"off"]
+                     SwipeEnabled(SwipeRight) ? @"on" : @"off",
+                     SwipeEnabled(SpreadOut) ? @"on" : @"off",
+                     SwipeEnabled(PinchIn) ? @"on" : @"off"]
     } forKey:@"MenuStatus"];
 }
 
@@ -551,14 +705,8 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     }
 }
 
-- (void)addControlToItem:(NSMenuItem *)item checkbox:(BOOL)checkbox {
-    NSButton *button = checkbox
-        ? [NSButton checkboxWithTitle:item.title target:self action:@selector(clickSetting:)]
-        : [NSButton buttonWithTitle:@"Disable" target:self action:@selector(clickSetting:)];
-    if (!checkbox) {
-        button.bordered = NO;
-        button.alignment = NSTextAlignmentLeft;
-    }
+- (void)addCheckboxToItem:(NSMenuItem *)item {
+    NSButton *button = [NSButton checkboxWithTitle:item.title target:self action:@selector(clickSetting:)];
     button.font = [NSFont menuFontOfSize:0];
     button.state = item.state;
     button.toolTip = item.toolTip;
@@ -611,7 +759,7 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     self.delayStepper.action = @selector(changeDelay:);
     self.delayStepper.accessibilityLabel = @"Focus delay in seconds";
     for (NSControl *control in @[self.delayToggle, self.delayLabel, self.delayStepper]) {
-        control.toolTip = @"Keep ⌘Tab and four-finger swipes on the Mac after Windows App gains focus. Set to 0 to disable.";
+        control.toolTip = @"Keep ⌘Tab and gestures on the Mac after Windows App gains focus. Set to 0 to disable.";
         [row addSubview:control];
     }
     item.view = row;
@@ -633,14 +781,20 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     menu.showsStateColumn = NO;
     for (NSInteger i = 0; i < shortcutCount; i++) {
         const Shortcut *entry = &shortcuts[i];
-        NSMenuItem *item = [menu addItemWithTitle:entry->title
+        NSMenu *group = [menu itemWithTitle:entry->group].submenu;
+        if (!group) {
+            group = [[NSMenu alloc] initWithTitle:entry->group];
+            group.showsStateColumn = NO;
+            [menu addItemWithTitle:entry->group action:NULL keyEquivalent:@""].submenu = group;
+        }
+        NSMenuItem *item = [group addItemWithTitle:entry->title
             action:@selector(toggleShortcut:) keyEquivalent:@""];
         item.target = self;
         item.tag = i;
         item.state = [NSUserDefaults.standardUserDefaults boolForKey:entry->preference]
             ? NSControlStateValueOn : NSControlStateValueOff;
         if (entry->key == kVK_Tab) item.toolTip = @"Command + Tab and Shift + Command + Tab stay on the Mac during the focus delay.";
-        [self addControlToItem:item checkbox:YES];
+        [self addCheckboxToItem:item];
     }
     return menu;
 }
@@ -654,25 +808,47 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     [self updateMenu];
 }
 
+- (void)toggleFollowMac:(NSMenuItem *)item {
+    BOOL enabled = ![NSUserDefaults.standardUserDefaults boolForKey:FollowKey];
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:FollowKey];
+    ReadSwipeSettings();
+    item.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    [(NSButton *)item.view.subviews.firstObject setState:item.state];
+    [self updateMenu];
+}
+
 - (NSMenu *)swipeMenu {
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Four-Finger Swipes"];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Trackpad Gestures"];
     menu.showsStateColumn = NO;
-    NSArray *labels = @[@"Swipe Up — Task View",
-                        @"Swipe Down — Escape",
-                        @"Swipe Left & Right — Switch Desktops"];
-    for (Swipe swipe = SwipeUp; swipe < (NSInteger)labels.count; swipe++) {
-        NSMenuItem *item = [menu addItemWithTitle:labels[swipe]
+    const struct { Swipe gesture; NSString *title; } rows[] = {
+        {SwipeUp, @"Swipe Up — Task View"},
+        {SwipeDown, @"Swipe Down — Escape"},
+        {SwipeLeft, @"Swipe Left & Right — Switch Desktops"},
+        {SpreadOut, @"Spread Out — Toggle Desktop"},
+        {PinchIn, @"Pinch In — Toggle Desktop"}
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        Swipe swipe = rows[i].gesture;
+        NSMenuItem *item = [menu addItemWithTitle:rows[i].title
             action:@selector(toggleSwipe:) keyEquivalent:@""];
         item.target = self;
         item.tag = swipe;
         item.state = SwipeEnabled(swipe) ? NSControlStateValueOn : NSControlStateValueOff;
-        [self addControlToItem:item checkbox:YES];
+        [self addCheckboxToItem:item];
     }
+    [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *follow = [menu addItemWithTitle:@"Follow macOS Swipe Settings"
+        action:@selector(toggleFollowMac:) keyEquivalent:@""];
+    follow.target = self;
+    follow.state = [NSUserDefaults.standardUserDefaults boolForKey:FollowKey]
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    follow.toolTip = @"Use macOS finger counts for vertical and horizontal swipes. Uncheck for four-finger directional swipes. Spread and pinch accept three to five contacts.";
+    [self addCheckboxToItem:follow];
     return menu;
 }
 
 - (void)toggleEnabled:(id)sender {
-    FinishCommand(0);
+    FinishModifier(0);
     self.enabled = !self.enabled;
     [self updateMenu];
 }
@@ -737,9 +913,13 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 
 - (void)focusChanged:(NSNotification *)notification {
     NSRunningApplication *app = notification.userInfo[NSWorkspaceApplicationKey];
-    RecordActivation([app.bundleIdentifier isEqualToString:RemoteBundleID],
-                     NSProcessInfo.processInfo.systemUptime);
-    if (commandTarget && commandTarget != [self remotePID]) FinishCommand(0);
+    BOOL windowsFront = [app.bundleIdentifier isEqualToString:RemoteBundleID];
+    RecordActivation(windowsFront, NSProcessInfo.processInfo.systemUptime);
+    if (windowsFront) {
+        ReadSwipeSettings();
+        [self updateMenu];
+    }
+    if (modifierTarget && modifierTarget != [self remotePID]) FinishModifier(0);
 }
 
 - (void)openRepository:(id)sender {
@@ -752,7 +932,7 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
-    FinishCommand(0);
+    FinishModifier(0);
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -762,12 +942,16 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
         [defaults setBool:sides forKey:SideSwipeKey];
     }
     [defaults registerDefaults:@{
-        DelayKey: @10, LastDelayKey: @10,
-        SwipeKeys[SwipeUp]: @YES, SwipeKeys[SwipeDown]: @YES
+        DelayKey: @10, LastDelayKey: @10, FollowKey: @YES,
+        SwipeKeys[SwipeUp]: @YES, SwipeKeys[SwipeDown]: @YES,
+        SwipeKeys[SpreadOut]: @YES, SwipeKeys[PinchIn]: @YES
     }];
+    ReadSwipeSettings();
     NSMutableDictionary *keyboardDefaults = [NSMutableDictionary dictionary];
     for (NSInteger i = 0; i < shortcutCount; i++) keyboardDefaults[shortcuts[i].preference] = @YES;
-    [NSUserDefaults.standardUserDefaults registerDefaults:keyboardDefaults];
+    if (![defaults objectForKey:@"MapSwitchAppsReverse"] && [defaults objectForKey:@"MapSwitchApps"])
+        [defaults setBool:[defaults boolForKey:@"MapSwitchApps"] forKey:@"MapSwitchAppsReverse"];
+    [defaults registerDefaults:keyboardDefaults];
     self.enabled = ![NSUserDefaults.standardUserDefaults boolForKey:@"StartPaused"];
     self.status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     NSMenu *menu = [[NSMenu alloc] init];
@@ -777,7 +961,6 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     [menu addItem:NSMenuItem.separatorItem];
     self.toggle = [menu addItemWithTitle:@"" action:@selector(toggleEnabled:) keyEquivalent:@""];
     self.toggle.target = self;
-    [self addControlToItem:self.toggle checkbox:NO];
     [menu addItemWithTitle:@"Git Repo" action:@selector(openRepository:)
              keyEquivalent:@""].target = self;
 

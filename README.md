@@ -1,12 +1,12 @@
 # Remote Controls for Mac
 
-Use familiar Mac shortcuts and four-finger gestures in a remote Windows session.
+Use familiar Mac shortcuts and trackpad gestures in a remote Windows session.
 Remote Controls runs in the menu bar and applies remaps only while Microsoft
 Windows App is in front. No additional software is required on Windows.
 
 ## Install or update
 
-The [v0.6 ZIP](https://github.com/rettyboi/remote-controls/releases/download/v0.6/Remote-Controls-0.6-macOS-arm64.zip)
+The [v0.7 ZIP](https://github.com/rettyboi/remote-controls/releases/download/v0.7/Remote-Controls-0.7-macOS-arm64.zip)
 contains the compiled app and this guide for **Apple silicon Macs running
 macOS 26 or later**. The app is locally signed and has no Apple notarization.
 macOS may block a downloaded copy from opening.
@@ -28,16 +28,29 @@ macOS may block a downloaded copy from opening.
 
 | Input | While Windows App is active |
 | --- | --- |
-| Four-finger swipe up | Open Windows Task View |
-| Four-finger swipe down | Send Escape to dismiss Task View |
-| Four-finger swipe left (off by default) | Show the Windows desktop to the left |
-| Four-finger swipe right (off by default) | Show the Windows desktop to the right |
+| Swipe up | Open Windows Task View |
+| Swipe down | Send Escape to dismiss Task View |
+| Swipe left or right (off by default) | Switch to the Windows desktop in that direction |
+| Spread three to five fingers | Toggle the Windows desktop with Win + D |
+| Pinch three to five fingers | Toggle the Windows desktop with Win + D |
 | Command + A | Select all in Windows with Ctrl + A |
 | Command + C / V / X | Copy, paste, or cut with Ctrl + C / V / X |
 | Command + Z | Undo with Ctrl + Z |
 | Command + Shift + Z | Redo with Ctrl + Y |
 | Command + S | Save with Ctrl + S |
 | Command + F | Find with Ctrl + F |
+| Command + P | Print with Ctrl + P |
+| Command + L | Focus the address bar with Ctrl + L |
+| Command + N | Open a new window with Ctrl + N |
+| Command + Shift + N | Open a private window in Chrome or Edge with Ctrl + Shift + N |
+| Command + D | Bookmark the page with Ctrl + D |
+| Command + Shift + R | Hard refresh with Ctrl + Shift + R |
+| Command + Plus / Minus / 0 | Zoom in, zoom out, or reset with Ctrl + Plus / Minus / 0 |
+| Command + 1 through 8 | Select a numbered tab with Ctrl + 1 through 8 |
+| Command + 9 | Select the last tab with Ctrl + 9 |
+| Command + Left / Right | Go to the beginning or end of the line with Home / End |
+| Option + Left / Right | Move by word with Ctrl + Left / Right |
+| Command + R | Reload the current page with Ctrl + R |
 | Command + W | Close the current tab or document with Ctrl + W |
 | Command + T | Open a new tab with Ctrl + T |
 | Command + Shift + T | Reopen the last closed tab with Ctrl + Shift + T |
@@ -47,9 +60,17 @@ macOS may block a downloaded copy from opening.
 
 ### Keyboard shortcuts
 
-Open **Settings → Keyboard Shortcuts** to turn individual remaps on or off.
-All twelve switches start enabled. The menu stays open as you change settings.
-**Switch Apps** covers both directions.
+Open **Settings → Keyboard Shortcuts**. All 36 shortcuts have individual switches.
+Changes persist across restarts. New shortcuts are enabled by default.
+
+- **Editing** includes clipboard actions, undo, redo, save, find, and print.
+- **Browser** includes the address bar, windows, tabs, bookmarks, reload, and zoom.
+- **Navigation** includes line and word movement and nine numbered tab shortcuts.
+- **Application Switching** has separate forward and reverse switches.
+
+The groups organize the menu. Mappings apply throughout Windows App, so the
+result depends on which Windows program has focus. Zoom In accepts both
+Command + Equals and Command + Plus on a US keyboard.
 
 Hold Command and tap Tab to cycle through Windows apps, then release Command
 to select the app. Redo uses Ctrl + Y, which some Windows programs handle differently.
@@ -60,7 +81,7 @@ so you can switch back to the Mac. Choose **Enable** to resume.
 ### Focus delay
 
 **Settings → Focus Delay** keeps Command + Tab, Shift + Command + Tab, and
-four-finger swipes on the Mac briefly after Windows App gains focus. Other
+trackpad gestures on the Mac briefly after Windows App gains focus. Other
 shortcuts work immediately. Swipes that start during the delay stay on the
 Mac until you lift your fingers.
 
@@ -69,21 +90,22 @@ steps up to 60 seconds. Set it to zero or uncheck the box to disable it.
 Checking the box again restores the last nonzero duration. Changes persist
 across restarts and apply the next time Windows App gains focus.
 
-### Four-finger swipes
+### Trackpad gestures
 
-Open **Settings → Four-Finger Swipes** to choose which gestures to send
-to Windows. Up and down are enabled by default.
-Swipe down sends Escape even when Task View is closed, so it can also dismiss
-a dialog in the active Windows app.
+Open **Settings → Trackpad Gestures**. **Follow macOS Swipe Settings** reads
+the directional finger counts on launch and whenever Windows App gains focus.
+Some Macs recognize both three and four fingers. Uncheck it for four-finger
+swipes only. The helper reads local trackpad preferences without changing them.
+If those preferences are unavailable, it falls back to four fingers.
 
-**Swipe Left & Right — Switch Desktops** controls both directions. It starts
-off on a new installation. If either side swipe was enabled before updating,
-both are enabled after the update. Create two or more Windows desktops to
-test it. Unchecked directions are left to macOS.
-Keyboard and gesture preferences persist across restarts.
+- Up and down start enabled. Down sends Escape even outside Task View.
+- **Swipe Left & Right** controls both directions. It starts off on new installs.
+- **Spread Out** and **Pinch In** have separate switches. Both accept three
+  to five contacts, including a thumb. Lift your fingers between gestures.
+  Ordinary two-finger zoom does not trigger these shortcuts.
+  Both gestures send Win + D to show or hide the desktop.
 
-If macOS also switches Spaces or opens Mission Control, review **System Settings
-→ Trackpad → More Gestures**. Changes there affect all Mac apps.
+The focus delay applies to all these gestures. Disabled gestures are left to macOS.
 
 ## Diagnostics
 
