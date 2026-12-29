@@ -10,7 +10,7 @@ bundle="$stage/$app"
 mkdir -p "$bundle/Contents/MacOS"
 cp Info.plist "$bundle/Contents/Info.plist"
 xcrun clang -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter \
-  -framework AppKit -framework ApplicationServices -framework Carbon \
+  -framework AppKit -framework ApplicationServices -framework Carbon -framework ServiceManagement -framework UniformTypeIdentifiers \
   RemoteControls.m -o "$bundle/Contents/MacOS/RemoteControls"
 codesign --force --sign "$identity" --timestamp=none "$bundle"
 codesign --verify --strict "$bundle"

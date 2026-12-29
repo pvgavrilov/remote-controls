@@ -2,11 +2,11 @@
 
 Use familiar Mac shortcuts and trackpad gestures in a remote Windows session.
 Remote Controls runs in the menu bar and applies remaps only while Microsoft
-Windows App is in front. No additional software is required on Windows.
+Windows App or another configured remote client is in front. No additional software is required on Windows.
 
 ## Install or update
 
-The [v0.7 ZIP](https://github.com/pvgavrilov/remote-controls/releases/download/v0.7/Remote-Controls-0.7-macOS-arm64.zip)
+The [v0.8 ZIP](https://github.com/pvgavrilov/remote-controls/releases/download/v0.8/Remote-Controls-0.8-macOS-arm64.zip)
 contains the compiled app and this guide for **Apple silicon Macs running
 macOS 26 or later**. The app is locally signed and has no Apple notarization.
 macOS may block a downloaded copy from opening.
@@ -33,6 +33,10 @@ macOS may block a downloaded copy from opening.
 | Swipe left or right (off by default) | Switch to the Windows desktop in that direction |
 | Spread three to five fingers | Toggle the Windows desktop with Win + D |
 | Pinch three to five fingers | Toggle the Windows desktop with Win + D |
+| Two-finger swipe right / left (optional) | Back / forward with Alt + Left / Right |
+| Two-finger spread / pinch (optional) | Zoom in / out one step with Ctrl + Equals / Minus |
+| Three-finger tap (optional) | Middle click at the pointer |
+| Four-finger tap (optional) | Open Start with Ctrl + Escape |
 | Command + A | Select all in Windows with Ctrl + A |
 | Command + C / V / X | Copy, paste, or cut with Ctrl + C / V / X |
 | Command + Z | Undo with Ctrl + Z |
@@ -56,17 +60,30 @@ macOS may block a downloaded copy from opening.
 | Command + Shift + T | Reopen the last closed tab with Ctrl + Shift + T |
 | Command + Tab | Switch Windows apps with Alt + Tab |
 | Command + Shift + Tab | Switch Windows apps in reverse with Alt + Shift + Tab |
+| Command + Shift + V | Paste plain text with Ctrl + Shift + V where supported |
+| Command + Backspace | Delete the preceding word with Ctrl + Backspace |
+| Command + Up / Down | Document start / end with Ctrl + Home / End |
+| Command + [ / ] | Back / forward with Alt + Left / Right |
+| Command + E | File Explorer with Win + E |
+| Command + Shift + Escape | Task Manager with Ctrl + Shift + Escape |
+| Command + Q (optional) | Close active window with Alt + F4 |
+| Command + M (optional) | Restore or minimize with Win + Down |
+| Command + Shift + 4 (optional) | Screen snip with Win + Shift + S |
+| Command + Shift + arrows (optional) | Snap, maximize or restore with Win + arrows |
 | Control + Option + Escape | Exit macOS full screen for the remote window |
 
 ### Keyboard shortcuts
 
-Open **Settings → Keyboard Shortcuts**. All 36 shortcuts have individual switches.
-Changes persist across restarts. New shortcuts are enabled by default.
+Open **Settings → Keyboard Shortcuts**. All 51 shortcuts have individual switches.
+Changes persist across restarts. Optional shortcuts start off to preserve familiar Mac commands.
 
 - **Editing** includes clipboard actions, undo, redo, save, find, and print.
 - **Browser** includes the address bar, windows, tabs, bookmarks, reload, and zoom.
 - **Navigation** includes line and word movement and nine numbered tab shortcuts.
 - **Application Switching** has separate forward and reverse switches.
+
+- **Windows** includes File Explorer, Task Manager, screen capture and window controls.
+- **Window Snapping** has a switch for each arrow direction.
 
 The groups organize the menu. Mappings apply throughout Windows App, so the
 result depends on which Windows program has focus. Zoom In accepts both
@@ -77,6 +94,28 @@ to select the app. Redo uses Ctrl + Y, which some Windows programs handle differ
 
 If the request to exit full screen fails, Remote Controls pauses remapping
 so you can switch back to the Mac. Choose **Enable** to resume.
+
+### Custom shortcuts and app profiles
+
+Choose **Settings → Custom Shortcuts → Add Shortcut**. Pick Command or
+Shift + Command and a key, then choose the Windows modifiers and key.
+Command + Tab is reserved for the app switcher. A custom mapping takes
+priority over its built-in equivalent. Save the same input again to replace
+it, or select its **Remove** entry to return to the built-in behavior.
+
+**Settings → Profile → Add Remote App** adds a local remote desktop client.
+Each app has its own shortcuts, gestures, and focus delay. Select a profile
+to edit it. Focusing a configured client selects its profile automatically.
+Removing an app stops remapping for it and retains its settings for later.
+The main Enable/Disable command applies to every profile. Remapping covers
+the entire client, including local dialogs. Clients may forward keys differently.
+
+### Startup and updates
+
+**Settings → Launch at Login** uses macOS Login Items. Approve the item
+in System Settings if requested. **Check for Updates** contacts GitHub
+on demand and compares the latest release with the installed version.
+Choose **View Release** to see the download. Installation is manual.
 
 ### Focus delay
 
@@ -102,8 +141,13 @@ If those preferences are unavailable, it falls back to four fingers.
 - **Swipe Left & Right** controls both directions. It starts off on new installs.
 - **Spread Out** and **Pinch In** have separate switches. Both accept three
   to five contacts, including a thumb. Lift your fingers between gestures.
-  Ordinary two-finger zoom does not trigger these shortcuts.
+  Spread or pinch deliberately. Once the fingers travel together in a
+  swipe, curling them at the end should not toggle the desktop.
   Both gestures send Win + D to show or hide the desktop.
+
+- Two-finger navigation and zoom and three- and four-finger taps start off.
+  These can overlap with macOS or client gestures. Enable one at a time
+  and turn it off if you see duplicate actions. Lift between zoom steps.
 
 The focus delay applies to all these gestures. Disabled gestures are left to macOS.
 
@@ -116,7 +160,11 @@ From the folder containing the app, run the following command while the app is o
 ```
 
 It reports input readiness, remapping status, swipe settings, and gesture counts
-since launch. It does not store keystrokes or individual gesture traces.
+since launch. Five-finger starts count gestures that reached five contacts.
+Five-finger toggles count desktop shortcuts sent for those gestures.
+Dock zooms count filtered macOS zoom gestures. Assisted counts five-finger
+toggles that used the macOS signal together with measured finger movement.
+The app does not store keystrokes or individual gesture traces.
 
 ## Build from source
 
