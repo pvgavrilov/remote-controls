@@ -123,3 +123,7 @@ Microsoft group of companies. Mac and macOS are trademarks of Apple Inc.
 The gesture filter uses undocumented Dock event fields described by
 [OOMOL Lab’s dockswipe](https://github.com/oomol-lab/dockswipe)
 ([MIT license](https://github.com/oomol-lab/dockswipe/blob/main/LICENSE)).
+
+## License
+
+Remote Controls is available under the [MIT License](LICENSE).
