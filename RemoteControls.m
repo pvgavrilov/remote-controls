@@ -196,6 +196,9 @@ static const Shortcut shortcuts[] = {
     {kVK_ANSI_Z, YES, @"MapRedo", @"⇧⌘Z   Redo"},
     {kVK_ANSI_S, NO, @"MapSave", @"⌘S   Save"},
     {kVK_ANSI_F, NO, @"MapFind", @"⌘F   Find"},
+    {kVK_ANSI_W, NO, @"MapCloseTab", @"⌘W   Close Tab"},
+    {kVK_ANSI_T, NO, @"MapNewTab", @"⌘T   New Tab"},
+    {kVK_ANSI_T, YES, @"MapReopenTab", @"⇧⌘T   Reopen Closed Tab"},
     {kVK_Tab, NO, @"MapSwitchApps", @"⌘Tab   Switch Apps"}
 };
 static const NSInteger shortcutCount = sizeof(shortcuts) / sizeof(shortcuts[0]);
@@ -467,12 +470,15 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 }
 
 - (NSMenuItem *)statusSection {
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"Remote Controls" action:NULL keyEquivalent:@""];
+    NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    NSString *name = version.length ? [NSString stringWithFormat:@"Remote Controls (v%@)", version]
+                                    : @"Remote Controls";
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:name action:NULL keyEquivalent:@""];
     item.enabled = NO;
     NSView *panel = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 174, 79)];
-    NSTextField *title = [NSTextField labelWithString:@"Remote Controls"];
+    NSTextField *title = [NSTextField labelWithString:name];
     title.font = [NSFont systemFontOfSize:NSFont.systemFontSize weight:NSFontWeightSemibold];
-    title.frame = NSMakeRect(10, 57, 154, 19);
+    title.frame = NSMakeRect(10, 57, ceil(title.intrinsicContentSize.width), 19);
     [panel addSubview:title];
     NSTextField *heading = [NSTextField labelWithString:@"Status:"];
     self.trackpadStatus = [NSTextField labelWithString:@""];
@@ -572,7 +578,8 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     NSView *panel = self.keyboardStatus.superview;
     CGFloat width = MAX(self.trackpadStatus.intrinsicContentSize.width,
                         self.keyboardStatus.intrinsicContentSize.width);
-    [panel setFrameSize:NSMakeSize(MAX(165, ceil(width) + 41), 79)];
+    CGFloat titleWidth = NSMaxX(panel.subviews.firstObject.frame) + 10;
+    [panel setFrameSize:NSMakeSize(MAX(titleWidth, ceil(width) + 41), 79)];
     // Avoid enabling gestures before the emergency keyboard shortcut works.
     if (!self.tap) self.enabled = NO;
     [self updateMenu];

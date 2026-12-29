@@ -6,7 +6,7 @@ Windows App is in front. No additional software is required on Windows.
 
 ## Install or update
 
-The [v0.3 ZIP](https://github.com/rettyboi/remote-controls/releases/download/v0.3/Remote-Controls-0.3-macOS-arm64.zip)
+The [v0.4 ZIP](https://github.com/rettyboi/remote-controls/releases/download/v0.4/Remote-Controls-0.4-macOS-arm64.zip)
 contains the compiled app and this guide for **Apple silicon Macs running
 macOS 26 or later**. The app is locally signed and has no Apple notarization.
 macOS may block a downloaded copy from opening.
@@ -37,6 +37,9 @@ macOS may block a downloaded copy from opening.
 | Command + Shift + Z | Redo with Ctrl + Y |
 | Command + S | Save with Ctrl + S |
 | Command + F | Find with Ctrl + F |
+| Command + W | Close the current tab or document with Ctrl + W |
+| Command + T | Open a new tab with Ctrl + T |
+| Command + Shift + T | Reopen the last closed tab with Ctrl + Shift + T |
 | Command + Tab | Switch Windows apps with Alt + Tab |
 | Command + Shift + Tab | Switch Windows apps in reverse with Alt + Shift + Tab |
 | Control + Option + Escape | Exit macOS full screen for the remote window |
@@ -44,7 +47,7 @@ macOS may block a downloaded copy from opening.
 ### Keyboard shortcuts
 
 Open **Settings → Keyboard Shortcuts** to turn individual remaps on or off.
-All nine switches start enabled. **Switch Apps** covers both directions.
+All twelve switches start enabled. **Switch Apps** covers both directions.
 Hold Command and tap Tab to cycle, then release Command to select the app.
 Redo uses Ctrl + Y, which some Windows programs handle differently.
 
