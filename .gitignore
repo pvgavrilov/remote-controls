@@ -1,2 +1,9 @@
 .DS_Store
 /Remote Controls.app/
+/.build.*/
+/Remote-Controls-*.zip
+*.dSYM/
+*.p12
+*.pfx
+*.key
+*.pem

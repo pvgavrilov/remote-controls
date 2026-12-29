@@ -14,7 +14,11 @@ static const CGEventFlags ShortcutModifiers = kCGEventFlagMaskCommand |
 
 typedef NS_ENUM(NSInteger, Swipe) { SwipeUp, SwipeDown, SwipeLeft, SwipeRight, SwipeCount };
 
-static NSString *const SwipeKeys[SwipeCount] = {@"SwipeUp", @"SwipeDown", @"SwipeSides", @"SwipeSides"};
+static NSString *const SideSwipeKey = @"SwipeSides";
+static NSString *const SwipeKeys[SwipeCount] = {
+    [SwipeUp] = @"SwipeUp", [SwipeDown] = @"SwipeDown",
+    [SwipeLeft] = SideSwipeKey, [SwipeRight] = SideSwipeKey
+};
 static BOOL SwipeEnabled(Swipe swipe) {
     return [NSUserDefaults.standardUserDefaults boolForKey:SwipeKeys[swipe]];
 }
@@ -64,7 +68,7 @@ static void RecordActivation(BOOL windowsFront, NSTimeInterval now) {
 }
 
 static atomic_bool fourContacts;
-static atomic_int horizontalDirection, verticalDirection;
+static atomic_int verticalDirection;
 static unsigned int contactCount, dockCount, blockedCount, sentCount;
 static void ReportGestures(void) {
     NSString *summary = [NSString stringWithFormat:
@@ -79,12 +83,17 @@ static BOOL FilterDockSwipe(int axis, int phase, BOOL remote, BOOL four) {
     static BOOL filtered;
     if (axis != 1 && axis != 2) return NO;
     if (phase == 1) {
-        int direction = axis == 2 ? atomic_load(&verticalDirection) : atomic_load(&horizontalDirection);
-        Swipe negative = axis == 2 ? SwipeDown : SwipeLeft;
-        Swipe positive = axis == 2 ? SwipeUp : SwipeRight;
-        BOOL mapped = direction < 0 ? SwipeEnabled(negative) :
-            direction > 0 ? SwipeEnabled(positive) :
-            (SwipeEnabled(negative) && SwipeEnabled(positive));
+        // Both horizontal directions share a switch. Only vertical swipes
+        // need a direction estimate before the shortcut threshold is reached.
+        BOOL mapped;
+        if (axis == 1) {
+            mapped = [NSUserDefaults.standardUserDefaults boolForKey:SideSwipeKey];
+        } else {
+            int direction = atomic_load(&verticalDirection);
+            mapped = direction < 0 ? SwipeEnabled(SwipeDown) :
+                direction > 0 ? SwipeEnabled(SwipeUp) :
+                (SwipeEnabled(SwipeDown) && SwipeEnabled(SwipeUp));
+        }
         filtered = remote && four && atomic_load(&contactStart) >= macSwitcherUntil && mapped;
         if (remote) {
             dockCount++;
@@ -155,7 +164,6 @@ static int ReadContacts(void *device, MTContact *contacts, int count,
     }
     if (activeDevice != device) {
         activeDevice = device;
-        atomic_store(&horizontalDirection, 0);
         atomic_store(&verticalDirection, 0);
         atomic_store(&contactStart, NSProcessInfo.processInfo.systemUptime);
         atomic_store(&fourContacts, true);
@@ -175,7 +183,6 @@ static int ReadContacts(void *device, MTContact *contacts, int count,
     float dx = x - startX, dy = y - startY;
     // The Dock starts tracking before the full shortcut threshold.
     if (fabsf(dy) > 0.002f) atomic_store(&verticalDirection, dy < 0 ? -1 : 1);
-    if (fabsf(dx) > 0.002f) atomic_store(&horizontalDirection, dx < 0 ? -1 : 1);
     Swipe swipe;
     if (fabsf(dy) > SwipeDistance && fabsf(dy) > fabsf(dx) * AxisRatio) {
         swipe = dy > 0 ? SwipeUp : SwipeDown;
@@ -687,9 +694,9 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    if (![defaults objectForKey:@"SwipeSides"]) {
+    if (![defaults objectForKey:SideSwipeKey]) {
         BOOL sides = [defaults boolForKey:@"SwipeLeft"] || [defaults boolForKey:@"SwipeRight"];
-        [defaults setBool:sides forKey:@"SwipeSides"];
+        [defaults setBool:sides forKey:SideSwipeKey];
     }
     [defaults registerDefaults:@{
         SwipeKeys[SwipeUp]: @YES, SwipeKeys[SwipeDown]: @YES

@@ -48,7 +48,9 @@ macOS may block a downloaded copy from opening.
 ### Keyboard shortcuts
 
 Open **Settings → Keyboard Shortcuts** to turn individual remaps on or off.
-All twelve switches start enabled. Click several settings in a row without reopening the menu. **Switch Apps** covers both directions.
+All twelve switches start enabled. The menu stays open as you change settings.
+**Switch Apps** covers both directions.
+
 For one second after Windows App gains focus, Command + Tab and Command +
 Shift + Tab still switch Mac apps. This lets you switch back immediately
 if you opened the wrong app. After that, start a new Command + Tab shortcut
@@ -69,7 +71,8 @@ a dialog in the active Windows app.
 
 **Swipe Left & Right — Switch Desktops** controls both directions. It starts
 off on a new installation. If either side swipe was enabled before updating,
-both are enabled after the update. Create two or more Windows desktops to test it. Unchecked directions are left to macOS.
+both are enabled after the update. Create two or more Windows desktops to
+test it. Unchecked directions are left to macOS.
 Keyboard and gesture preferences persist across restarts.
 
 If macOS also switches Spaces or opens Mission Control, review **System Settings
@@ -86,17 +89,30 @@ From the folder containing the app, run the following command while the app is o
 It reports input readiness, remapping status, swipe settings, and gesture counts
 since launch. It does not store keystrokes or individual gesture traces.
 
-## Edit and rebuild
+## Build from source
 
-Open **Git Repo** from the menu to access the [source and build script](https://github.com/rettyboi/remote-controls).
-With Apple’s Command Line Tools installed, quit the running app, run
-`./build.sh` from the repository root, and reopen the rebuilt app. The build uses the local Keychain
-identity `Remote Controls Local Signing`. Keep this key, app location and bundle
-ID stable across builds. When switching signing identities, you may need to
-remove and re-add the app once in Accessibility. On another Mac, set
-`SIGNING_IDENTITY` to your own code-signing identity. The private key stays
-in Keychain. The trackpad reader uses Apple's private
-MultitouchSupport interface, so a future macOS update may require changes.
+Install Apple's Command Line Tools and clone the [repository](https://github.com/rettyboi/remote-controls).
+Quit any running copy before rebuilding. From the repository root, use a
+code-signing identity available in your login Keychain.
+
+```sh
+security find-identity -p codesigning
+SIGNING_IDENTITY="Your code-signing identity" ./build.sh
+open "Remote Controls.app"
+```
+
+The default identity is `Remote Controls Local Signing` if you omit
+`SIGNING_IDENTITY`. Keep the identity, app location, and bundle ID stable
+to help preserve Accessibility permissions. Switching identities may require
+removing and re-adding the app in Accessibility.
+
+## macOS integration
+
+The keyboard shortcut handler uses a session event tap. Trackpad support
+loads the private MultitouchSupport framework from macOS at runtime.
+The app also filters undocumented Dock swipe events. Future macOS changes
+may affect either gesture interface. The repository and release ZIP do not
+include Apple frameworks or SDK headers.
 
 ## Compatibility and credits
 
@@ -107,5 +123,3 @@ Microsoft group of companies. Mac and macOS are trademarks of Apple Inc.
 The gesture filter uses undocumented Dock event fields described by
 [OOMOL Lab’s dockswipe](https://github.com/oomol-lab/dockswipe)
 ([MIT license](https://github.com/oomol-lab/dockswipe/blob/main/LICENSE)).
-The app reads trackpad contacts through the copy of MultitouchSupport
-installed with macOS. Changes to either interface can affect swipe behavior.
