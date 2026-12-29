@@ -6,7 +6,7 @@ Windows App is in front. No additional software is required on Windows.
 
 ## Install or update
 
-The [v0.4 ZIP](https://github.com/rettyboi/remote-controls/releases/download/v0.4/Remote-Controls-0.4-macOS-arm64.zip)
+The [v0.5 ZIP](https://github.com/rettyboi/remote-controls/releases/download/v0.5/Remote-Controls-0.5-macOS-arm64.zip)
 contains the compiled app and this guide for **Apple silicon Macs running
 macOS 26 or later**. The app is locally signed and has no Apple notarization.
 macOS may block a downloaded copy from opening.
@@ -29,6 +29,7 @@ macOS may block a downloaded copy from opening.
 | Input | While Windows App is active |
 | --- | --- |
 | Four-finger swipe up | Open Windows Task View |
+| Four-finger swipe down | Send Escape to dismiss Task View |
 | Four-finger swipe left (off by default) | Show the Windows desktop to the left |
 | Four-finger swipe right (off by default) | Show the Windows desktop to the right |
 | Command + A | Select all in Windows with Ctrl + A |
@@ -48,7 +49,11 @@ macOS may block a downloaded copy from opening.
 
 Open **Settings → Keyboard Shortcuts** to turn individual remaps on or off.
 All twelve switches start enabled. **Switch Apps** covers both directions.
-Hold Command and tap Tab to cycle, then release Command to select the app.
+For one second after Windows App gains focus, Command + Tab and Command +
+Shift + Tab still switch Mac apps. This lets you switch back immediately
+if you opened the wrong app. After that, start a new Command + Tab shortcut
+to cycle through Windows apps. Hold Command and tap Tab to cycle, then release
+Command to select the app. Other keyboard shortcuts work immediately.
 Redo uses Ctrl + Y, which some Windows programs handle differently.
 
 If the request to exit full screen fails, Remote Controls pauses remapping
@@ -57,7 +62,10 @@ so you can switch back to the Mac. Choose **Enable** to resume.
 ### Four-finger swipes
 
 Open **Settings → Four-Finger Swipes** to choose which gestures to send
-to Windows. Only swipe up is enabled by default. Create two or more Windows
+to Windows. Swipes that start within one second of Windows App gaining focus
+stay with macOS for the whole gesture. Up and down are enabled by default.
+Swipe down sends Escape even when Task View is closed, so it can also dismiss
+a dialog in the active Windows app. Create two or more Windows
 desktops before trying the side swipes. Unchecked directions are left to macOS.
 Keyboard and gesture preferences persist across restarts.
 
@@ -86,3 +94,15 @@ remove and re-add the app once in Accessibility. On another Mac, set
 `SIGNING_IDENTITY` to your own code-signing identity. The private key stays
 in Keychain. The trackpad reader uses Apple's private
 MultitouchSupport interface, so a future macOS update may require changes.
+
+## Compatibility and credits
+
+Remote Controls is an independent project. Microsoft and Apple do not
+sponsor or endorse it. Windows and Microsoft are trademarks of the
+Microsoft group of companies. Mac and macOS are trademarks of Apple Inc.
+
+The gesture filter uses undocumented Dock event fields described by
+[OOMOL Lab’s dockswipe](https://github.com/oomol-lab/dockswipe)
+([MIT license](https://github.com/oomol-lab/dockswipe/blob/main/LICENSE)).
+The app reads trackpad contacts through the copy of MultitouchSupport
+installed with macOS. Changes to either interface can affect swipe behavior.

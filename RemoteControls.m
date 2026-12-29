@@ -12,9 +12,9 @@ static const float AxisRatio = 1.5f;
 static const CGEventFlags ShortcutModifiers = kCGEventFlagMaskCommand |
     kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
 
-typedef NS_ENUM(NSInteger, Swipe) { SwipeUp, SwipeLeft, SwipeRight, SwipeCount };
+typedef NS_ENUM(NSInteger, Swipe) { SwipeUp, SwipeDown, SwipeLeft, SwipeRight, SwipeCount };
 
-static NSString *const SwipeKeys[SwipeCount] = {@"SwipeUp", @"SwipeLeft", @"SwipeRight"};
+static NSString *const SwipeKeys[SwipeCount] = {@"SwipeUp", @"SwipeDown", @"SwipeLeft", @"SwipeRight"};
 static BOOL SwipeEnabled(Swipe swipe) {
     return [NSUserDefaults.standardUserDefaults boolForKey:SwipeKeys[swipe]];
 }
@@ -56,6 +56,13 @@ typedef void (*StartDevice)(void *, int);
 @end
 
 static Controller *controller;
+// Use the same monotonic deadline for Tab presses and four-finger contact starts.
+static NSTimeInterval macSwitcherUntil;
+static _Atomic(NSTimeInterval) contactStart;
+static void RecordActivation(BOOL windowsFront, NSTimeInterval now) {
+    macSwitcherUntil = windowsFront ? now + 1.0 : 0;
+}
+
 static atomic_bool fourContacts;
 static atomic_int horizontalDirection, verticalDirection;
 static unsigned int contactCount, dockCount, blockedCount, sentCount;
@@ -72,12 +79,13 @@ static BOOL FilterDockSwipe(int axis, int phase, BOOL remote, BOOL four) {
     static BOOL filtered;
     if (axis != 1 && axis != 2) return NO;
     if (phase == 1) {
-        int direction = atomic_load(&horizontalDirection);
-        BOOL mapped = axis == 2 ? (atomic_load(&verticalDirection) >= 0 && SwipeEnabled(SwipeUp)) :
-            direction < 0 ? SwipeEnabled(SwipeLeft) :
-            direction > 0 ? SwipeEnabled(SwipeRight) :
-            (SwipeEnabled(SwipeLeft) && SwipeEnabled(SwipeRight));
-        filtered = remote && four && mapped;
+        int direction = axis == 2 ? atomic_load(&verticalDirection) : atomic_load(&horizontalDirection);
+        Swipe negative = axis == 2 ? SwipeDown : SwipeLeft;
+        Swipe positive = axis == 2 ? SwipeUp : SwipeRight;
+        BOOL mapped = direction < 0 ? SwipeEnabled(negative) :
+            direction > 0 ? SwipeEnabled(positive) :
+            (SwipeEnabled(negative) && SwipeEnabled(positive));
+        filtered = remote && four && atomic_load(&contactStart) >= macSwitcherUntil && mapped;
         if (remote) {
             dockCount++;
             if (filtered) blockedCount++;
@@ -149,6 +157,7 @@ static int ReadContacts(void *device, MTContact *contacts, int count,
         activeDevice = device;
         atomic_store(&horizontalDirection, 0);
         atomic_store(&verticalDirection, 0);
+        atomic_store(&contactStart, NSProcessInfo.processInfo.systemUptime);
         atomic_store(&fourContacts, true);
         dispatch_async(dispatch_get_main_queue(), ^{
             if ([controller remotePID]) {
@@ -168,15 +177,19 @@ static int ReadContacts(void *device, MTContact *contacts, int count,
     if (fabsf(dy) > 0.002f) atomic_store(&verticalDirection, dy < 0 ? -1 : 1);
     if (fabsf(dx) > 0.002f) atomic_store(&horizontalDirection, dx < 0 ? -1 : 1);
     Swipe swipe;
-    if (dy > SwipeDistance && dy > fabsf(dx) * AxisRatio) {
-        swipe = SwipeUp;
+    if (fabsf(dy) > SwipeDistance && fabsf(dy) > fabsf(dx) * AxisRatio) {
+        swipe = dy > 0 ? SwipeUp : SwipeDown;
     } else if (fabsf(dx) > SwipeDistance && fabsf(dx) > fabsf(dy) * AxisRatio) {
         swipe = dx < 0 ? SwipeLeft : SwipeRight;
     } else {
         return 0;
     }
     fired = YES;
-    dispatch_async(dispatch_get_main_queue(), ^{ [controller performSwipe:swipe]; });
+    // Capture this gesture's start before the next contact frame can replace it.
+    NSTimeInterval began = atomic_load(&contactStart);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (began >= macSwitcherUntil) [controller performSwipe:swipe];
+    });
     return 0;
 }
 
@@ -205,6 +218,8 @@ static const NSInteger shortcutCount = sizeof(shortcuts) / sizeof(shortcuts[0]);
 
 static const Shortcut *ShortcutForKey(CGKeyCode key, CGEventFlags mods) {
     if ((mods & ~kCGEventFlagMaskShift) != kCGEventFlagMaskCommand) return NULL;
+    if (key == kVK_Tab && NSProcessInfo.processInfo.systemUptime < macSwitcherUntil)
+        return NULL;
     for (NSInteger i = 0; i < shortcutCount; i++) {
         const Shortcut *entry = &shortcuts[i];
         if (entry->key != key) continue;
@@ -419,6 +434,10 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     CGEventFlags held = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & ShortcutModifiers;
     sentCount++;
     ReportGestures();
+    if (swipe == SwipeDown) {
+        SendKey(pid, kVK_Escape, 0, held);
+        return;
+    }
     // Match the destination desktop to the swipe direction.
     CGKeyCode key = swipe == SwipeUp ? kVK_Tab :
         swipe == SwipeLeft ? kVK_LeftArrow : kVK_RightArrow;
@@ -457,8 +476,9 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     [NSUserDefaults.standardUserDefaults setObject:@{
         @"pid": @(NSProcessInfo.processInfo.processIdentifier),
         @"summary": [self statusSummary],
-        @"swipes": [NSString stringWithFormat:@"Four-finger shortcuts · Up %@ · Left %@ · Right %@",
+        @"swipes": [NSString stringWithFormat:@"Four-finger shortcuts · Up %@ · Down %@ · Left %@ · Right %@",
                      SwipeEnabled(SwipeUp) ? @"on" : @"off",
+                     SwipeEnabled(SwipeDown) ? @"on" : @"off",
                      SwipeEnabled(SwipeLeft) ? @"on" : @"off",
                      SwipeEnabled(SwipeRight) ? @"on" : @"off"]
     } forKey:@"MenuStatus"];
@@ -517,7 +537,7 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
         item.tag = i;
         item.state = [NSUserDefaults.standardUserDefaults boolForKey:entry->preference]
             ? NSControlStateValueOn : NSControlStateValueOff;
-        if (entry->key == kVK_Tab) item.toolTip = @"Includes Shift + Command + Tab for reverse switching";
+        if (entry->key == kVK_Tab) item.toolTip = @"Command + Tab and Shift + Command + Tab stay on the Mac for the first second after Windows App gains focus.";
     }
     return menu;
 }
@@ -533,6 +553,7 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 - (NSMenu *)swipeMenu {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Four-Finger Swipes"];
     NSArray *labels = @[@"Swipe Up — Task View",
+                        @"Swipe Down — Escape",
                         @"Swipe Left — Previous Desktop",
                         @"Swipe Right — Next Desktop"];
     for (Swipe swipe = SwipeUp; swipe < SwipeCount; swipe++) {
@@ -610,6 +631,9 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 }
 
 - (void)focusChanged:(NSNotification *)notification {
+    NSRunningApplication *app = notification.userInfo[NSWorkspaceApplicationKey];
+    RecordActivation([app.bundleIdentifier isEqualToString:RemoteBundleID],
+                     NSProcessInfo.processInfo.systemUptime);
     if (commandTarget && commandTarget != [self remotePID]) FinishCommand(0);
 }
 
@@ -628,7 +652,7 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     [NSUserDefaults.standardUserDefaults registerDefaults:@{
-        SwipeKeys[SwipeUp]: @YES, SwipeKeys[SwipeLeft]: @NO, SwipeKeys[SwipeRight]: @NO
+        SwipeKeys[SwipeUp]: @YES, SwipeKeys[SwipeDown]: @YES, SwipeKeys[SwipeLeft]: @NO, SwipeKeys[SwipeRight]: @NO
     }];
     NSMutableDictionary *keyboardDefaults = [NSMutableDictionary dictionary];
     for (NSInteger i = 0; i < shortcutCount; i++) keyboardDefaults[shortcuts[i].preference] = @YES;
