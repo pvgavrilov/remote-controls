@@ -14,7 +14,7 @@ static const CGEventFlags ShortcutModifiers = kCGEventFlagMaskCommand |
 
 typedef NS_ENUM(NSInteger, Swipe) { SwipeUp, SwipeDown, SwipeLeft, SwipeRight, SwipeCount };
 
-static NSString *const SwipeKeys[SwipeCount] = {@"SwipeUp", @"SwipeDown", @"SwipeLeft", @"SwipeRight"};
+static NSString *const SwipeKeys[SwipeCount] = {@"SwipeUp", @"SwipeDown", @"SwipeSides", @"SwipeSides"};
 static BOOL SwipeEnabled(Swipe swipe) {
     return [NSUserDefaults.standardUserDefaults boolForKey:SwipeKeys[swipe]];
 }
@@ -42,7 +42,7 @@ typedef CFArrayRef (*CreateDeviceList)(void);
 typedef void (*RegisterCallback)(void *, ContactCallback);
 typedef void (*StartDevice)(void *, int);
 
-@interface Controller : NSObject <NSApplicationDelegate>
+@interface Controller : NSObject <NSApplicationDelegate, NSMenuItemValidation>
 @property NSStatusItem *status;
 @property NSMenuItem *toggle;
 @property NSTextField *trackpadStatus;
@@ -467,6 +467,9 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 
 - (void)updateMenu {
     self.toggle.title = self.enabled ? @"Disable" : @"Enable";
+    NSButton *toggleButton = (NSButton *)self.toggle.view.subviews.firstObject;
+    toggleButton.title = self.toggle.title;
+    toggleButton.enabled = self.tap != NULL;
     NSStatusBarButton *button = self.status.button;
     button.image = MenuIcon(self.enabled, !self.tap || !self.devices);
     button.imagePosition = NSImageOnly;
@@ -476,10 +479,9 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     [NSUserDefaults.standardUserDefaults setObject:@{
         @"pid": @(NSProcessInfo.processInfo.processIdentifier),
         @"summary": [self statusSummary],
-        @"swipes": [NSString stringWithFormat:@"Four-finger shortcuts · Up %@ · Down %@ · Left %@ · Right %@",
+        @"swipes": [NSString stringWithFormat:@"Four-finger shortcuts · Up %@ · Down %@ · Left & Right %@",
                      SwipeEnabled(SwipeUp) ? @"on" : @"off",
                      SwipeEnabled(SwipeDown) ? @"on" : @"off",
-                     SwipeEnabled(SwipeLeft) ? @"on" : @"off",
                      SwipeEnabled(SwipeRight) ? @"on" : @"off"]
     } forKey:@"MenuStatus"];
 }
@@ -519,16 +521,46 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     return item;
 }
 
+// A control inside a menu item handles clicks without ending menu tracking.
+// Keep the item's action too, for standard keyboard activation.
+- (void)clickSetting:(NSButton *)button {
+    NSMenuItem *item = button.enclosingMenuItem;
+    if (item && [self validateMenuItem:item]) {
+        [NSApp sendAction:item.action to:item.target from:item];
+    }
+}
+
+- (void)addControlToItem:(NSMenuItem *)item checkbox:(BOOL)checkbox {
+    NSButton *button = checkbox
+        ? [NSButton checkboxWithTitle:item.title target:self action:@selector(clickSetting:)]
+        : [NSButton buttonWithTitle:@"Disable" target:self action:@selector(clickSetting:)];
+    if (!checkbox) {
+        button.bordered = NO;
+        button.alignment = NSTextAlignmentLeft;
+    }
+    button.font = [NSFont menuFontOfSize:0];
+    button.state = item.state;
+    button.toolTip = item.toolTip;
+    CGFloat width = MAX(165, ceil(button.intrinsicContentSize.width) + 28);
+    NSView *row = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, 26)];
+    button.frame = NSMakeRect(10, 0, width - 18, 26);
+    button.autoresizingMask = NSViewWidthSizable;
+    [row addSubview:button];
+    item.view = row;
+}
+
 - (void)toggleShortcut:(NSMenuItem *)item {
     NSString *preference = shortcuts[item.tag].preference;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     BOOL enabled = ![defaults boolForKey:preference];
     [defaults setBool:enabled forKey:preference];
     item.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    [(NSButton *)item.view.subviews.firstObject setState:item.state];
 }
 
 - (NSMenu *)shortcutMenu {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Keyboard Shortcuts"];
+    menu.showsStateColumn = NO;
     for (NSInteger i = 0; i < shortcutCount; i++) {
         const Shortcut *entry = &shortcuts[i];
         NSMenuItem *item = [menu addItemWithTitle:entry->title
@@ -538,6 +570,7 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
         item.state = [NSUserDefaults.standardUserDefaults boolForKey:entry->preference]
             ? NSControlStateValueOn : NSControlStateValueOff;
         if (entry->key == kVK_Tab) item.toolTip = @"Command + Tab and Shift + Command + Tab stay on the Mac for the first second after Windows App gains focus.";
+        [self addControlToItem:item checkbox:YES];
     }
     return menu;
 }
@@ -547,21 +580,23 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     BOOL enabled = !SwipeEnabled(swipe);
     [NSUserDefaults.standardUserDefaults setBool:enabled forKey:SwipeKeys[swipe]];
     item.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    [(NSButton *)item.view.subviews.firstObject setState:item.state];
     [self updateMenu];
 }
 
 - (NSMenu *)swipeMenu {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Four-Finger Swipes"];
+    menu.showsStateColumn = NO;
     NSArray *labels = @[@"Swipe Up — Task View",
                         @"Swipe Down — Escape",
-                        @"Swipe Left — Previous Desktop",
-                        @"Swipe Right — Next Desktop"];
-    for (Swipe swipe = SwipeUp; swipe < SwipeCount; swipe++) {
+                        @"Swipe Left & Right — Switch Desktops"];
+    for (Swipe swipe = SwipeUp; swipe < (NSInteger)labels.count; swipe++) {
         NSMenuItem *item = [menu addItemWithTitle:labels[swipe]
             action:@selector(toggleSwipe:) keyEquivalent:@""];
         item.target = self;
         item.tag = swipe;
         item.state = SwipeEnabled(swipe) ? NSControlStateValueOn : NSControlStateValueOff;
+        [self addControlToItem:item checkbox:YES];
     }
     return menu;
 }
@@ -651,8 +686,13 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{
-        SwipeKeys[SwipeUp]: @YES, SwipeKeys[SwipeDown]: @YES, SwipeKeys[SwipeLeft]: @NO, SwipeKeys[SwipeRight]: @NO
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (![defaults objectForKey:@"SwipeSides"]) {
+        BOOL sides = [defaults boolForKey:@"SwipeLeft"] || [defaults boolForKey:@"SwipeRight"];
+        [defaults setBool:sides forKey:@"SwipeSides"];
+    }
+    [defaults registerDefaults:@{
+        SwipeKeys[SwipeUp]: @YES, SwipeKeys[SwipeDown]: @YES
     }];
     NSMutableDictionary *keyboardDefaults = [NSMutableDictionary dictionary];
     for (NSInteger i = 0; i < shortcutCount; i++) keyboardDefaults[shortcuts[i].preference] = @YES;
@@ -666,6 +706,7 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     [menu addItem:NSMenuItem.separatorItem];
     self.toggle = [menu addItemWithTitle:@"" action:@selector(toggleEnabled:) keyEquivalent:@""];
     self.toggle.target = self;
+    [self addControlToItem:self.toggle checkbox:NO];
     [menu addItemWithTitle:@"Git Repo" action:@selector(openRepository:)
              keyEquivalent:@""].target = self;
 

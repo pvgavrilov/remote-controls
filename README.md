@@ -48,7 +48,7 @@ macOS may block a downloaded copy from opening.
 ### Keyboard shortcuts
 
 Open **Settings → Keyboard Shortcuts** to turn individual remaps on or off.
-All twelve switches start enabled. **Switch Apps** covers both directions.
+All twelve switches start enabled. Click several settings in a row without reopening the menu. **Switch Apps** covers both directions.
 For one second after Windows App gains focus, Command + Tab and Command +
 Shift + Tab still switch Mac apps. This lets you switch back immediately
 if you opened the wrong app. After that, start a new Command + Tab shortcut
@@ -65,8 +65,11 @@ Open **Settings → Four-Finger Swipes** to choose which gestures to send
 to Windows. Swipes that start within one second of Windows App gaining focus
 stay with macOS for the whole gesture. Up and down are enabled by default.
 Swipe down sends Escape even when Task View is closed, so it can also dismiss
-a dialog in the active Windows app. Create two or more Windows
-desktops before trying the side swipes. Unchecked directions are left to macOS.
+a dialog in the active Windows app.
+
+**Swipe Left & Right — Switch Desktops** controls both directions. It starts
+off on a new installation. If either side swipe was enabled before updating,
+both are enabled after the update. Create two or more Windows desktops to test it. Unchecked directions are left to macOS.
 Keyboard and gesture preferences persist across restarts.
 
 If macOS also switches Spaces or opens Mission Control, review **System Settings
