@@ -1,7 +1,30 @@
 # Remote Controls for Mac
 
-A small menu-bar app for Microsoft's Windows App on macOS. The source and build
-script are included. It uses the Windows App bundle ID found on this Mac.
+Use familiar Mac shortcuts and four-finger gestures in a remote Windows session.
+Remote Controls runs in the menu bar and applies remaps only while Microsoft
+Windows App is in front. No additional software is required on Windows.
+
+## Install or update
+
+The [v0.3 ZIP](https://github.com/rettyboi/remote-controls/releases/download/v0.3/Remote-Controls-0.3-macOS-arm64.zip)
+contains the compiled app and this guide for **Apple silicon Macs running
+macOS 26 or later**. The app is locally signed and has no Apple notarization.
+macOS may block a downloaded copy from opening.
+
+1. Quit the previous copy from its menu-bar icon. Unzip the download and
+   replace the app in its existing location. For a first install, move
+   **Remote Controls.app** to Applications.
+2. Open the app and click the window panes icon in the menu bar. A pointer
+   means active, pause bars mean disabled, and an exclamation mark means
+   an input needs attention.
+3. If the keyboard needs permission, choose **Settings → Check Input Permissions**.
+   Allow Remote Controls in **System Settings → Privacy & Security → Accessibility**
+   and, if prompted, **Input Monitoring**. Quit and reopen the app if needed.
+4. Check that the keyboard and trackpad both show **ready**. Choose **Enable**
+   if remapping is paused. Connect to Windows and try **Control + Option + Escape**
+   in full screen first.
+
+## Controls
 
 | Input | While Windows App is active |
 | --- | --- |
@@ -18,62 +41,45 @@ script are included. It uses the Windows App bundle ID found on this Mac.
 | Command + Shift + Tab | Switch Windows apps in reverse with Alt + Shift + Tab |
 | Control + Option + Escape | Exit macOS full screen for the remote window |
 
-Under **Settings → Keyboard Shortcuts**, uncheck any shortcut to leave it
-to macOS and Windows App. All nine switches start enabled and persist across
-restarts. Switch Apps covers both forward and reverse switching. Hold Command
-and tap Tab repeatedly, then release Command to select the app. The full-screen
-escape shortcut stays available while remapping is enabled.
+### Keyboard shortcuts
 
-If the full-screen request fails, the escape shortcut pauses the remaps so
-Command + Tab works on the Mac again. Choose **Enable** from the Remote Controls menu. You can also
-move your pointer to the top edge in full screen and use the Mac window controls.
+Open **Settings → Keyboard Shortcuts** to turn individual remaps on or off.
+All nine switches start enabled. **Switch Apps** covers both directions.
+Hold Command and tap Tab to cycle, then release Command to select the app.
+Redo uses Ctrl + Y, which some Windows programs handle differently.
 
-Choose **Git Repo** below **Enable** or **Disable** to open the
-[private GitHub repository](https://github.com/rettyboi/remote-controls)
-in your default browser.
+If the request to exit full screen fails, Remote Controls pauses remapping
+so you can switch back to the Mac. Choose **Enable** to resume.
 
-## Four-finger swipes
+### Four-finger swipes
 
-Click the window panes icon and open **Settings → Four-Finger Swipes**. Check each direction
-you want to send to Windows. Changes apply immediately and persist across
-restarts. Unchecked directions use your normal macOS gesture settings.
-Remote Controls sends these shortcuts directly to Windows App.
+Open **Settings → Four-Finger Swipes** to choose which gestures to send
+to Windows. Only swipe up is enabled by default. Create two or more Windows
+desktops before trying the side swipes. Unchecked directions are left to macOS.
+Keyboard and gesture preferences persist across restarts.
 
-## Set up
+If macOS also switches Spaces or opens Mission Control, review **System Settings
+→ Trackpad → More Gestures**. Changes there affect all Mac apps.
 
-1. Open **Remote Controls.app** from the extracted folder. Look for three window panes and a pointer
-   in the Mac menu bar.
-2. In that menu, choose **Settings → Check Input Permissions**. Allow Remote Controls under
-   **System Settings → Privacy & Security → Accessibility** and, if macOS asks,
-   **Input Monitoring**. Quit and reopen the helper if permission status does
-   not refresh. The menu should show **Trackpad = ready** and **Keyboard = ready**.
-3. Try the enabled controls with Windows App focused. Try **Control + Option +
-   Escape** first in full screen. Create at least two Windows desktops before
-   testing side swipes.
-4. If a swipe also switches your Mac's Spaces or activates Mission Control,
-   change the conflicting gesture to three fingers where available, or turn it
-   off under **System Settings → Trackpad → More Gestures**. macOS applies
-   those Trackpad settings across apps. The helper's mappings apply only
-   while Windows App is the frontmost Mac app.
+## Diagnostics
+
+From the folder containing the app, run the following command while the app is open.
+
+```sh
+"Remote Controls.app/Contents/MacOS/RemoteControls" --status
+```
+
+It reports input readiness, remapping status, swipe settings, and gesture counts
+since launch. It does not store keystrokes or individual gesture traces.
 
 ## Edit and rebuild
 
-Adjust the mappings or swipe sensitivity in RemoteControls.m. Quit the
-running helper, then run ./build.sh from this directory (requires Apple's
-Command Line Tools) and reopen the rebuilt app. The build uses the local Keychain
+Open **Git Repo** from the menu to access the [source and build script](https://github.com/rettyboi/remote-controls).
+With Apple’s Command Line Tools installed, quit the running app, run
+`./build.sh` from the repository root, and reopen the rebuilt app. The build uses the local Keychain
 identity `Remote Controls Local Signing`. Keep this key, app location and bundle
 ID stable across builds. When switching signing identities, you may need to
 remove and re-add the app once in Accessibility. On another Mac, set
 `SIGNING_IDENTITY` to your own code-signing identity. The private key stays
 in Keychain. The trackpad reader uses Apple's private
 MultitouchSupport interface, so a future macOS update may require changes.
-
-## Read the current status
-
-The icon shows a pointer when active, pause bars when paused, and an
-exclamation mark when an input needs attention. Hover for full details. The read-only
-status section lists trackpad and keyboard readiness.
-From the build directory, run
-`"Remote Controls.app/Contents/MacOS/RemoteControls" --status`.
-This reports input readiness, enabled shortcuts, and gesture counts since
-launch. It does not store keystrokes or individual gesture traces.

@@ -57,7 +57,7 @@ typedef void (*StartDevice)(void *, int);
 
 static Controller *controller;
 static atomic_bool fourContacts;
-static atomic_int horizontalDirection;
+static atomic_int horizontalDirection, verticalDirection;
 static unsigned int contactCount, dockCount, blockedCount, sentCount;
 static void ReportGestures(void) {
     NSString *summary = [NSString stringWithFormat:
@@ -73,7 +73,7 @@ static BOOL FilterDockSwipe(int axis, int phase, BOOL remote, BOOL four) {
     if (axis != 1 && axis != 2) return NO;
     if (phase == 1) {
         int direction = atomic_load(&horizontalDirection);
-        BOOL mapped = axis == 2 ? SwipeEnabled(SwipeUp) :
+        BOOL mapped = axis == 2 ? (atomic_load(&verticalDirection) >= 0 && SwipeEnabled(SwipeUp)) :
             direction < 0 ? SwipeEnabled(SwipeLeft) :
             direction > 0 ? SwipeEnabled(SwipeRight) :
             (SwipeEnabled(SwipeLeft) && SwipeEnabled(SwipeRight));
@@ -148,6 +148,7 @@ static int ReadContacts(void *device, MTContact *contacts, int count,
     if (activeDevice != device) {
         activeDevice = device;
         atomic_store(&horizontalDirection, 0);
+        atomic_store(&verticalDirection, 0);
         atomic_store(&fourContacts, true);
         dispatch_async(dispatch_get_main_queue(), ^{
             if ([controller remotePID]) {
@@ -164,6 +165,7 @@ static int ReadContacts(void *device, MTContact *contacts, int count,
 
     float dx = x - startX, dy = y - startY;
     // The Dock starts tracking before the full shortcut threshold.
+    if (fabsf(dy) > 0.002f) atomic_store(&verticalDirection, dy < 0 ? -1 : 1);
     if (fabsf(dx) > 0.002f) atomic_store(&horizontalDirection, dx < 0 ? -1 : 1);
     Swipe swipe;
     if (dy > SwipeDistance && dy > fabsf(dx) * AxisRatio) {
