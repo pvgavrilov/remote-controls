@@ -65,7 +65,7 @@ macOS may block a downloaded copy from opening.
 | Command + Up / Down | Document start / end with Ctrl + Home / End |
 | Command + [ / ] | Back / forward with Alt + Left / Right |
 | Command + E | File Explorer with Win + E |
-| Command + Space (optional, after v0.8) | Open Start with Ctrl + Escape and ignore Command alone |
+| Command + Space (optional) | Open Start with Ctrl + Escape and ignore Command alone |
 | Command + Shift + Escape | Task Manager with Ctrl + Shift + Escape |
 | Command + Q (optional) | Close active window with Alt + F4 |
 | Command + M (optional) | Restore or minimize with Win + Down |
