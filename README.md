@@ -6,7 +6,7 @@ Windows App is in front. No additional software is required on Windows.
 
 ## Install or update
 
-The [v0.7 ZIP](https://github.com/rettyboi/remote-controls/releases/download/v0.7/Remote-Controls-0.7-macOS-arm64.zip)
+The [v0.7 ZIP](https://github.com/pvgavrilov/remote-controls/releases/download/v0.7/Remote-Controls-0.7-macOS-arm64.zip)
 contains the compiled app and this guide for **Apple silicon Macs running
 macOS 26 or later**. The app is locally signed and has no Apple notarization.
 macOS may block a downloaded copy from opening.
@@ -120,7 +120,7 @@ since launch. It does not store keystrokes or individual gesture traces.
 
 ## Build from source
 
-Install Apple's Command Line Tools and clone the [repository](https://github.com/rettyboi/remote-controls).
+Install Apple's Command Line Tools and clone the [repository](https://github.com/pvgavrilov/remote-controls).
 Quit any running copy before rebuilding. From the repository root, use a
 code-signing identity available in your login Keychain.
 

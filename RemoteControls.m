@@ -923,7 +923,7 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 }
 
 - (void)openRepository:(id)sender {
-    NSURL *url = [NSURL URLWithString:@"https://github.com/rettyboi/remote-controls"];
+    NSURL *url = [NSURL URLWithString:@"https://github.com/pvgavrilov/remote-controls"];
     if (![NSWorkspace.sharedWorkspace openURL:url]) NSBeep();
 }
 
