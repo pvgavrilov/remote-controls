@@ -6,7 +6,7 @@ Windows App is in front. No additional software is required on Windows.
 
 ## Install or update
 
-The [v0.5 ZIP](https://github.com/rettyboi/remote-controls/releases/download/v0.5/Remote-Controls-0.5-macOS-arm64.zip)
+The [v0.6 ZIP](https://github.com/rettyboi/remote-controls/releases/download/v0.6/Remote-Controls-0.6-macOS-arm64.zip)
 contains the compiled app and this guide for **Apple silicon Macs running
 macOS 26 or later**. The app is locally signed and has no Apple notarization.
 macOS may block a downloaded copy from opening.
@@ -51,21 +51,28 @@ Open **Settings → Keyboard Shortcuts** to turn individual remaps on or off.
 All twelve switches start enabled. The menu stays open as you change settings.
 **Switch Apps** covers both directions.
 
-For one second after Windows App gains focus, Command + Tab and Command +
-Shift + Tab still switch Mac apps. This lets you switch back immediately
-if you opened the wrong app. After that, start a new Command + Tab shortcut
-to cycle through Windows apps. Hold Command and tap Tab to cycle, then release
-Command to select the app. Other keyboard shortcuts work immediately.
-Redo uses Ctrl + Y, which some Windows programs handle differently.
+Hold Command and tap Tab to cycle through Windows apps, then release Command
+to select the app. Redo uses Ctrl + Y, which some Windows programs handle differently.
 
 If the request to exit full screen fails, Remote Controls pauses remapping
 so you can switch back to the Mac. Choose **Enable** to resume.
 
+### Focus delay
+
+**Settings → Focus Delay** keeps Command + Tab, Shift + Command + Tab, and
+four-finger swipes on the Mac briefly after Windows App gains focus. Other
+shortcuts work immediately. Swipes that start during the delay stay on the
+Mac until you lift your fingers.
+
+The default is 1 second. Use the arrows to adjust the delay in 0.1-second
+steps up to 60 seconds. Set it to zero or uncheck the box to disable it.
+Checking the box again restores the last nonzero duration. Changes persist
+across restarts and apply the next time Windows App gains focus.
+
 ### Four-finger swipes
 
 Open **Settings → Four-Finger Swipes** to choose which gestures to send
-to Windows. Swipes that start within one second of Windows App gaining focus
-stay with macOS for the whole gesture. Up and down are enabled by default.
+to Windows. Up and down are enabled by default.
 Swipe down sends Escape even when Task View is closed, so it can also dismiss
 a dialog in the active Windows app.
 

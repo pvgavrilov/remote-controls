@@ -49,6 +49,9 @@ typedef void (*StartDevice)(void *, int);
 @interface Controller : NSObject <NSApplicationDelegate, NSMenuItemValidation>
 @property NSStatusItem *status;
 @property NSMenuItem *toggle;
+@property NSButton *delayToggle;
+@property NSTextField *delayLabel;
+@property NSStepper *delayStepper;
 @property NSTextField *trackpadStatus;
 @property NSTextField *keyboardStatus;
 @property CFMachPortRef tap;
@@ -60,11 +63,21 @@ typedef void (*StartDevice)(void *, int);
 @end
 
 static Controller *controller;
+// Whole tenths keep the stepper and the zero/off boundary exact.
+static NSString *const DelayKey = @"FocusDelayTenths";
+static NSString *const LastDelayKey = @"LastFocusDelayTenths";
+static const NSInteger MaxDelay = 600;
+static NSInteger DelayTenths(void) {
+    NSInteger ticks = [NSUserDefaults.standardUserDefaults integerForKey:DelayKey];
+    return MAX(0, MIN(ticks, MaxDelay));
+}
+
 // Use the same monotonic deadline for Tab presses and four-finger contact starts.
 static NSTimeInterval macSwitcherUntil;
 static _Atomic(NSTimeInterval) contactStart;
 static void RecordActivation(BOOL windowsFront, NSTimeInterval now) {
-    macSwitcherUntil = windowsFront ? now + 1.0 : 0;
+    NSInteger ticks = windowsFront ? DelayTenths() : 0;
+    macSwitcherUntil = ticks ? now + ticks / 10.0 : 0;
 }
 
 static atomic_bool fourContacts;
@@ -486,6 +499,7 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     [NSUserDefaults.standardUserDefaults setObject:@{
         @"pid": @(NSProcessInfo.processInfo.processIdentifier),
         @"summary": [self statusSummary],
+        @"delay": [NSString stringWithFormat:@"Focus delay · %@", self.delayLabel.stringValue],
         @"swipes": [NSString stringWithFormat:@"Four-finger shortcuts · Up %@ · Down %@ · Left & Right %@",
                      SwipeEnabled(SwipeUp) ? @"on" : @"off",
                      SwipeEnabled(SwipeDown) ? @"on" : @"off",
@@ -556,6 +570,55 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     item.view = row;
 }
 
+- (void)refreshDelay {
+    NSInteger ticks = DelayTenths();
+    self.delayToggle.state = ticks ? NSControlStateValueOn : NSControlStateValueOff;
+    self.delayStepper.integerValue = ticks;
+    self.delayLabel.stringValue = ticks ? [NSString stringWithFormat:@"%.1f s", ticks / 10.0] : @"0 s · Off";
+    self.delayStepper.accessibilityValueDescription = self.delayLabel.stringValue;
+}
+
+- (void)changeDelay:(NSControl *)sender {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSInteger ticks = self.delayStepper.integerValue;
+    if (sender == self.delayToggle) {
+        ticks = self.delayToggle.state == NSControlStateValueOn
+            ? [defaults integerForKey:LastDelayKey] : 0;
+    }
+    [defaults setInteger:ticks forKey:DelayKey];
+    if (ticks > 0) [defaults setInteger:ticks forKey:LastDelayKey];
+    else macSwitcherUntil = 0;
+    [self refreshDelay];
+    [self updateMenu];
+}
+
+- (NSMenuItem *)delaySetting {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"Focus Delay" action:NULL keyEquivalent:@""];
+    NSView *row = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 226, 34)];
+    self.delayToggle = [NSButton checkboxWithTitle:@"Focus Delay" target:self action:@selector(changeDelay:)];
+    self.delayToggle.font = [NSFont menuFontOfSize:0];
+    self.delayToggle.frame = NSMakeRect(10, 4, 120, 26);
+    self.delayLabel = [NSTextField labelWithString:@""];
+    self.delayLabel.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
+    self.delayLabel.alignment = NSTextAlignmentRight;
+    self.delayLabel.frame = NSMakeRect(130, 9, 60, 17);
+    self.delayStepper = [[NSStepper alloc] initWithFrame:NSMakeRect(196, 3, 20, 28)];
+    self.delayStepper.minValue = 0;
+    self.delayStepper.maxValue = MaxDelay;
+    self.delayStepper.increment = 1;
+    self.delayStepper.valueWraps = NO;
+    self.delayStepper.target = self;
+    self.delayStepper.action = @selector(changeDelay:);
+    self.delayStepper.accessibilityLabel = @"Focus delay in seconds";
+    for (NSControl *control in @[self.delayToggle, self.delayLabel, self.delayStepper]) {
+        control.toolTip = @"Keep ⌘Tab and four-finger swipes on the Mac after Windows App gains focus. Set to 0 to disable.";
+        [row addSubview:control];
+    }
+    item.view = row;
+    [self refreshDelay];
+    return item;
+}
+
 - (void)toggleShortcut:(NSMenuItem *)item {
     NSString *preference = shortcuts[item.tag].preference;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
@@ -576,7 +639,7 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
         item.tag = i;
         item.state = [NSUserDefaults.standardUserDefaults boolForKey:entry->preference]
             ? NSControlStateValueOn : NSControlStateValueOff;
-        if (entry->key == kVK_Tab) item.toolTip = @"Command + Tab and Shift + Command + Tab stay on the Mac for the first second after Windows App gains focus.";
+        if (entry->key == kVK_Tab) item.toolTip = @"Command + Tab and Shift + Command + Tab stay on the Mac during the focus delay.";
         [self addControlToItem:item checkbox:YES];
     }
     return menu;
@@ -699,6 +762,7 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
         [defaults setBool:sides forKey:SideSwipeKey];
     }
     [defaults registerDefaults:@{
+        DelayKey: @10, LastDelayKey: @10,
         SwipeKeys[SwipeUp]: @YES, SwipeKeys[SwipeDown]: @YES
     }];
     NSMutableDictionary *keyboardDefaults = [NSMutableDictionary dictionary];
@@ -723,6 +787,7 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     [settings addItemWithTitle:keyboard.title action:NULL keyEquivalent:@""].submenu = keyboard;
     NSMenu *swipes = [self swipeMenu];
     [settings addItemWithTitle:swipes.title action:NULL keyEquivalent:@""].submenu = swipes;
+    [settings addItem:[self delaySetting]];
     [settings addItemWithTitle:@"Check Input Permissions" action:@selector(requestPermissions:)
                  keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Quit" action:@selector(quitHelper:) keyEquivalent:@"q"].target = self;
@@ -747,6 +812,7 @@ int main(int argc, const char *argv[]) {
                 return 1;
             }
             puts([state[@"summary"] UTF8String]);
+            if (state[@"delay"]) puts([state[@"delay"] UTF8String]);
             if (state[@"swipes"]) puts([state[@"swipes"] UTF8String]);
             NSString *gestures = [NSUserDefaults.standardUserDefaults stringForKey:@"GestureStatus"];
             if (gestures) puts(gestures.UTF8String);
