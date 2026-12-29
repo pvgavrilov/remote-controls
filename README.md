@@ -8,11 +8,21 @@ script are included. It uses the Windows App bundle ID found on this Mac.
 | Four-finger swipe up | Open Windows Task View |
 | Four-finger swipe left (off by default) | Show the Windows desktop to the left |
 | Four-finger swipe right (off by default) | Show the Windows desktop to the right |
+| Command + A | Select all in Windows with Ctrl + A |
+| Command + C / V / X | Copy, paste, or cut with Ctrl + C / V / X |
+| Command + Z | Undo with Ctrl + Z |
+| Command + Shift + Z | Redo with Ctrl + Y |
+| Command + S | Save with Ctrl + S |
+| Command + F | Find with Ctrl + F |
 | Command + Tab | Switch Windows apps with Alt + Tab |
 | Command + Shift + Tab | Switch Windows apps in reverse with Alt + Shift + Tab |
 | Control + Option + Escape | Exit macOS full screen for the remote window |
 
-Hold Command and tap Tab repeatedly, then release Command to select the app.
+Under **Settings → Keyboard Shortcuts**, uncheck any shortcut to leave it
+to macOS and Windows App. All nine switches start enabled and persist across
+restarts. Switch Apps covers both forward and reverse switching. Hold Command
+and tap Tab repeatedly, then release Command to select the app. The full-screen
+escape shortcut stays available while remapping is enabled.
 
 If the full-screen request fails, the escape shortcut pauses the remaps so
 Command + Tab works on the Mac again. Choose **Enable** from the Remote Controls menu. You can also
@@ -27,7 +37,7 @@ in your default browser.
 Click the window panes icon and open **Settings → Four-Finger Swipes**. Check each direction
 you want to send to Windows. Changes apply immediately and persist across
 restarts. Unchecked directions use your normal macOS gesture settings.
-These switches also apply when Windows Bridge is on.
+Remote Controls sends these shortcuts directly to Windows App.
 
 ## Set up
 
@@ -45,16 +55,6 @@ These switches also apply when Windows Bridge is on.
    off under **System Settings → Trackpad → More Gestures**. macOS applies
    those Trackpad settings across apps. The helper's mappings apply only
    while Windows App is the frontmost Mac app.
-
-## Windows bridge
-
-Start with the built-in direct mode. If Windows App does not forward the
-gesture-generated Windows-key shortcuts, use the included AutoHotkey v2
-script on the **Windows PC** and select **Settings → Use Windows Bridge** on the
-Mac. The bridge sends Ctrl + Shift + F10, F11, and F12 in place of the
-Windows-key gesture shortcuts. The script turns those inputs into Windows
-Task View and desktop switching. These three bindings are active on the
-Windows PC while the bridge script runs.
 
 ## Edit and rebuild
 

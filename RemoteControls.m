@@ -45,13 +45,11 @@ typedef void (*StartDevice)(void *, int);
 @interface Controller : NSObject <NSApplicationDelegate>
 @property NSStatusItem *status;
 @property NSMenuItem *toggle;
-@property NSMenuItem *bridge;
 @property NSTextField *trackpadStatus;
 @property NSTextField *keyboardStatus;
 @property CFMachPortRef tap;
 @property CFArrayRef devices;
 @property BOOL enabled;
-@property BOOL windowsBridge;
 - (pid_t)remotePID;
 - (void)performSwipe:(Swipe)swipe;
 - (void)exitFullScreen;
@@ -180,34 +178,90 @@ static int ReadContacts(void *device, MTContact *contacts, int count,
     return 0;
 }
 
-// Delay Command until we know whether Windows should see Win or Alt.
+typedef struct {
+    CGKeyCode key;
+    BOOL shift;
+    NSString *preference;
+    NSString *title;
+} Shortcut;
+
+static const Shortcut shortcuts[] = {
+    {kVK_ANSI_A, NO, @"MapSelectAll", @"⌘A   Select All"},
+    {kVK_ANSI_C, NO, @"MapCopy", @"⌘C   Copy"},
+    {kVK_ANSI_V, NO, @"MapPaste", @"⌘V   Paste"},
+    {kVK_ANSI_X, NO, @"MapCut", @"⌘X   Cut"},
+    {kVK_ANSI_Z, NO, @"MapUndo", @"⌘Z   Undo"},
+    {kVK_ANSI_Z, YES, @"MapRedo", @"⇧⌘Z   Redo"},
+    {kVK_ANSI_S, NO, @"MapSave", @"⌘S   Save"},
+    {kVK_ANSI_F, NO, @"MapFind", @"⌘F   Find"},
+    {kVK_Tab, NO, @"MapSwitchApps", @"⌘Tab   Switch Apps"}
+};
+static const NSInteger shortcutCount = sizeof(shortcuts) / sizeof(shortcuts[0]);
+
+static const Shortcut *ShortcutForKey(CGKeyCode key, CGEventFlags mods) {
+    if ((mods & ~kCGEventFlagMaskShift) != kCGEventFlagMaskCommand) return NULL;
+    for (NSInteger i = 0; i < shortcutCount; i++) {
+        const Shortcut *entry = &shortcuts[i];
+        if (entry->key != key) continue;
+        if (key != kVK_Tab && entry->shift != !!(mods & kCGEventFlagMaskShift)) continue;
+        return [NSUserDefaults.standardUserDefaults boolForKey:entry->preference] ? entry : NULL;
+    }
+    return NULL;
+}
+
+// Delay Command until we know whether Windows should see Win, Alt or Ctrl.
 static pid_t commandTarget;
 static CGKeyCode commandKey;
-static BOOL switching;
+static CGKeyCode mappedModifier;
 static CGEventRef pendingCommand;
 
 // Windows App can distinguish left/right modifiers. Replace both the
 // generic Command bit and the device-specific bits on every chord event.
-static CGEventFlags SwitchFlags(CGEventRef event, BOOL option) {
+static CGEventFlags MappedFlags(CGEventRef event, CGKeyCode modifier) {
     CGEventFlags flags = CGEventGetFlags(event);
     flags &= ~(kCGEventFlagMaskCommand | NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK);
-    return option ? flags | kCGEventFlagMaskAlternate | NX_DEVICELALTKEYMASK : flags;
+    if (modifier == kVK_Option) return flags | kCGEventFlagMaskAlternate | NX_DEVICELALTKEYMASK;
+    if (modifier == kVK_Control) return flags | kCGEventFlagMaskControl | NX_DEVICELCTLKEYMASK;
+    return flags;
+}
+
+// Windows Redo is Ctrl+Y. Bracket a complete Y press with Shift up/down
+// so the physical Shift and Command keys can be released in either order.
+static void PostRedo(CGEventTapProxy proxy, CGEventRef original) {
+    CGEventFlags held = MappedFlags(original, kVK_Control);
+    CGEventFlags ctrl = held & ~(kCGEventFlagMaskShift | NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK);
+    CGKeyCode shift = (held & NX_DEVICERSHIFTKEYMASK) ? kVK_RightShift : kVK_Shift;
+    CGEventRef modifier = CGEventCreateCopy(pendingCommand);
+    CGEventRef y = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_Y, true);
+    if (modifier && y) {
+        CGEventSetIntegerValueField(modifier, kCGKeyboardEventKeycode, shift);
+        CGEventSetFlags(modifier, ctrl);
+        CGEventTapPostEvent(proxy, modifier);
+        CGEventSetFlags(y, ctrl);
+        CGEventTapPostEvent(proxy, y);
+        CGEventSetType(y, kCGEventKeyUp);
+        CGEventTapPostEvent(proxy, y);
+        CGEventSetFlags(modifier, held);
+        CGEventTapPostEvent(proxy, modifier);
+    }
+    if (modifier) CFRelease(modifier);
+    if (y) CFRelease(y);
 }
 
 static void FinishCommand(CGEventFlags remaining) {
-    if (switching) PostKey(commandTarget, kVK_Option, NO, remaining, YES);
+    if (mappedModifier) PostKey(commandTarget, mappedModifier, NO, remaining, YES);
     if (pendingCommand) CFRelease(pendingCommand);
     pendingCommand = NULL;
-    switching = NO;
+    mappedModifier = 0;
     commandTarget = 0;
 }
 
 static CGEventRef HandleKey(CGEventTapProxy proxy, CGEventType type,
                             CGEventRef event, void *context) {
-    static BOOL consumeEscapeUp;
+    static BOOL consumeEscapeUp, consumeRedoUp;
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         FinishCommand(0);
-        consumeEscapeUp = NO;
+        consumeEscapeUp = consumeRedoUp = NO;
         CGEventTapEnable(controller.tap, true);
         return event;
     }
@@ -219,9 +273,17 @@ static CGEventRef HandleKey(CGEventTapProxy proxy, CGEventType type,
                                atomic_load(&fourContacts)) ? NULL : event;
     }
     CGKeyCode key = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    if (key == kVK_ANSI_Z && consumeRedoUp && type == kCGEventKeyUp) {
+        consumeRedoUp = NO;
+        return NULL;
+    }
+    if (type == kCGEventKeyDown && key == kVK_ANSI_Z && consumeRedoUp) {
+        if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) return NULL;
+        consumeRedoUp = NO;
+    }
     if (type == kCGEventKeyUp) {
-        if (switching && key == kVK_Tab && commandTarget == [controller remotePID])
-            CGEventSetFlags(event, SwitchFlags(event, YES));
+        if (mappedModifier && commandTarget == [controller remotePID])
+            CGEventSetFlags(event, MappedFlags(event, mappedModifier));
         if (key == kVK_Escape && consumeEscapeUp) { consumeEscapeUp = NO; return NULL; }
         return event;
     }
@@ -244,11 +306,11 @@ static CGEventRef HandleKey(CGEventTapProxy proxy, CGEventType type,
             return NULL;
         }
         if (!commandTarget) return event;
-        if (switching) {
-            // Use the physical Command release as the matching Option release.
-            CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, kVK_Option);
-            CGEventSetFlags(event, SwitchFlags(event, NO));
-            switching = NO;
+        if (mappedModifier) {
+            // Release the same modifier that replaced Command.
+            CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, mappedModifier);
+            CGEventSetFlags(event, MappedFlags(event, 0));
+            mappedModifier = 0;
         } else {
             CGEventTapPostEvent(proxy, pendingCommand);
         }
@@ -257,26 +319,37 @@ static CGEventRef HandleKey(CGEventTapProxy proxy, CGEventType type,
     }
     if (commandTarget) {
         if (changed && (key == kVK_Shift || key == kVK_RightShift)) {
-            CGEventSetFlags(event, SwitchFlags(event, switching));
+            CGEventSetFlags(event, MappedFlags(event, mappedModifier));
             return event;
         }
-        if (type == kCGEventKeyDown && key == kVK_Tab &&
-            (mods & ~kCGEventFlagMaskShift) == kCGEventFlagMaskCommand) {
-            if (!switching) {
-                // Queue the delayed modifier immediately ahead of the real Tab.
-                CGEventSetIntegerValueField(pendingCommand, kCGKeyboardEventKeycode, kVK_Option);
-                CGEventSetFlags(pendingCommand, SwitchFlags(event, YES));
+        const Shortcut *shortcut = type == kCGEventKeyDown ? ShortcutForKey(key, mods) : NULL;
+        CGKeyCode next = shortcut ? (key == kVK_Tab ? kVK_Option : kVK_Control) : 0;
+        // Allow multiple shortcuts while Command stays physically held.
+        if (mappedModifier && next != mappedModifier) {
+            CGEventSetFlags(pendingCommand, MappedFlags(event, 0));
+            CGEventTapPostEvent(proxy, pendingCommand);
+            mappedModifier = 0;
+        }
+        if (next) {
+            if (!mappedModifier) {
+                CGEventSetIntegerValueField(pendingCommand, kCGKeyboardEventKeycode, next);
+                CGEventSetFlags(pendingCommand, MappedFlags(event, next));
                 CGEventTapPostEvent(proxy, pendingCommand);
-                switching = YES;
+                mappedModifier = next;
             }
-            CGEventSetFlags(event, SwitchFlags(event, YES));
+            if (shortcut->key == kVK_ANSI_Z && shortcut->shift) {
+                PostRedo(proxy, event);
+                consumeRedoUp = YES;
+                return NULL;
+            }
+            CGEventSetFlags(event, MappedFlags(event, next));
             return event;
         }
         // Restore normal Command behavior for other shortcuts and clicks.
-        BOOL restoreCommand = switching && (mods & kCGEventFlagMaskCommand);
-        if (!switching) CGEventTapPostEvent(proxy, pendingCommand);
+        CGEventSetIntegerValueField(pendingCommand, kCGKeyboardEventKeycode, commandKey);
+        CGEventSetFlags(pendingCommand, CGEventGetFlags(event));
+        CGEventTapPostEvent(proxy, pendingCommand);
         FinishCommand(other);
-        if (restoreCommand) PostKey(pid, commandKey, YES, mods, YES);
     }
     if (type != kCGEventKeyDown) return event;
     if (key == kVK_Escape && mods == (kCGEventFlagMaskControl | kCGEventFlagMaskAlternate)) {
@@ -341,11 +414,6 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     CGEventFlags held = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & ShortcutModifiers;
     sentCount++;
     ReportGestures();
-    if (self.windowsBridge) {
-        CGKeyCode key = swipe == SwipeUp ? kVK_F10 : swipe == SwipeLeft ? kVK_F12 : kVK_F11;
-        SendKey(pid, key, kCGEventFlagMaskControl | kCGEventFlagMaskShift, held);
-        return;
-    }
     // Match the destination desktop to the swipe direction.
     CGKeyCode key = swipe == SwipeUp ? kVK_Tab :
         swipe == SwipeLeft ? kVK_LeftArrow : kVK_RightArrow;
@@ -375,7 +443,6 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 
 - (void)updateMenu {
     self.toggle.title = self.enabled ? @"Disable" : @"Enable";
-    self.bridge.state = self.windowsBridge ? NSControlStateValueOn : NSControlStateValueOff;
     NSStatusBarButton *button = self.status.button;
     button.image = MenuIcon(self.enabled, !self.tap || !self.devices);
     button.imagePosition = NSImageOnly;
@@ -393,9 +460,8 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 }
 
 - (NSString *)statusSummary {
-    return [NSString stringWithFormat:@"%@ · %@ · Remapping %@ · Windows Bridge %@",
-            self.trackpadStatus.stringValue, self.keyboardStatus.stringValue, self.enabled ? @"active" : @"paused",
-            self.windowsBridge ? @"on" : @"off"];
+    return [NSString stringWithFormat:@"%@ · %@ · Remapping %@",
+            self.trackpadStatus.stringValue, self.keyboardStatus.stringValue, self.enabled ? @"active" : @"paused"];
 }
 
 - (NSMenuItem *)statusSection {
@@ -425,6 +491,29 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     return item;
 }
 
+- (void)toggleShortcut:(NSMenuItem *)item {
+    NSString *preference = shortcuts[item.tag].preference;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    BOOL enabled = ![defaults boolForKey:preference];
+    [defaults setBool:enabled forKey:preference];
+    item.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
+- (NSMenu *)shortcutMenu {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Keyboard Shortcuts"];
+    for (NSInteger i = 0; i < shortcutCount; i++) {
+        const Shortcut *entry = &shortcuts[i];
+        NSMenuItem *item = [menu addItemWithTitle:entry->title
+            action:@selector(toggleShortcut:) keyEquivalent:@""];
+        item.target = self;
+        item.tag = i;
+        item.state = [NSUserDefaults.standardUserDefaults boolForKey:entry->preference]
+            ? NSControlStateValueOn : NSControlStateValueOff;
+        if (entry->key == kVK_Tab) item.toolTip = @"Includes Shift + Command + Tab for reverse switching";
+    }
+    return menu;
+}
+
 - (void)toggleSwipe:(NSMenuItem *)item {
     Swipe swipe = item.tag;
     BOOL enabled = !SwipeEnabled(swipe);
@@ -451,12 +540,6 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 - (void)toggleEnabled:(id)sender {
     FinishCommand(0);
     self.enabled = !self.enabled;
-    [self updateMenu];
-}
-
-- (void)toggleBridge:(id)sender {
-    self.windowsBridge = !self.windowsBridge;
-    [NSUserDefaults.standardUserDefaults setBool:self.windowsBridge forKey:@"WindowsBridge"];
     [self updateMenu];
 }
 
@@ -538,8 +621,10 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
     [NSUserDefaults.standardUserDefaults registerDefaults:@{
         SwipeKeys[SwipeUp]: @YES, SwipeKeys[SwipeLeft]: @NO, SwipeKeys[SwipeRight]: @NO
     }];
+    NSMutableDictionary *keyboardDefaults = [NSMutableDictionary dictionary];
+    for (NSInteger i = 0; i < shortcutCount; i++) keyboardDefaults[shortcuts[i].preference] = @YES;
+    [NSUserDefaults.standardUserDefaults registerDefaults:keyboardDefaults];
     self.enabled = ![NSUserDefaults.standardUserDefaults boolForKey:@"StartPaused"];
-    self.windowsBridge = [NSUserDefaults.standardUserDefaults boolForKey:@"WindowsBridge"];
     self.status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     NSMenu *menu = [[NSMenu alloc] init];
     self.status.menu = menu;
@@ -553,14 +638,12 @@ static NSImage *MenuIcon(BOOL enabled, BOOL needsAttention) {
 
     NSMenu *settings = [[NSMenu alloc] initWithTitle:@"Settings"];
     [menu addItemWithTitle:settings.title action:NULL keyEquivalent:@""].submenu = settings;
+    NSMenu *keyboard = [self shortcutMenu];
+    [settings addItemWithTitle:keyboard.title action:NULL keyEquivalent:@""].submenu = keyboard;
     NSMenu *swipes = [self swipeMenu];
     [settings addItemWithTitle:swipes.title action:NULL keyEquivalent:@""].submenu = swipes;
     [settings addItemWithTitle:@"Check Input Permissions" action:@selector(requestPermissions:)
                  keyEquivalent:@""].target = self;
-    [settings addItem:NSMenuItem.separatorItem];
-    self.bridge = [settings addItemWithTitle:@"Use Windows Bridge"
-                                     action:@selector(toggleBridge:) keyEquivalent:@""];
-    self.bridge.target = self;
     [menu addItemWithTitle:@"Quit" action:@selector(quitHelper:) keyEquivalent:@"q"].target = self;
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
         selector:@selector(focusChanged:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
