@@ -106,6 +106,13 @@ static void RecordActivation(BOOL windowsFront, NSTimeInterval now) {
 }
 
 static atomic_int contactCountNow;
+static NSString *const SplitKey = @"SplitDesktopSwipes";
+static atomic_bool splitSwipes;
+static atomic_int peakContacts;
+// Only the main thread decides whether the Dock or a keyboard fallback
+// handles a Mac swipe. Contact processing runs on the trackpad thread.
+static NSTimeInterval nativeStart = -1, fallbackStart = -1;
+static unsigned macFallbacks, windowsSwipes[4], threeStarts, focusSkipped;
 // A Dock zoom is evidence for the current contact sequence only. Only
 // ReadContacts fires shortcuts, so both detectors share the one-shot guard.
 static atomic_bool dockZoom;
@@ -126,6 +133,13 @@ static int SwipeCounts(NSDictionary *prefs, NSString *axis) {
 
 static void ReadSwipeSettings(void) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    BOOL split = [defaults boolForKey:ProfileKey(SplitKey)];
+    atomic_store(&splitSwipes, split);
+    if (split) {
+        atomic_store(&horizontalCounts, 1 << 3);
+        atomic_store(&verticalCounts, 1 << 3);
+        return;
+    }
     NSDictionary *prefs = nil;
     if ([defaults boolForKey:ProfileKey(FollowKey)]) {
         prefs = [defaults persistentDomainForName:@"com.apple.AppleMultitouchTrackpad"];
@@ -146,6 +160,11 @@ static BOOL MatchesAxis(int axis, int count) {
     return (counts & (1 << count)) != 0;
 }
 
+static BOOL MatchesCurrentGesture(int axis, int count) {
+    if (axis != 3 && atomic_load(&splitSwipes) && atomic_load(&peakContacts) >= 4) return NO;
+    return MatchesAxis(axis,count);
+}
+
 static NSString *CountDescription(int counts) {
     if (counts == (1 << 3)) return @"3";
     if (counts == (1 << 4)) return @"4";
@@ -156,8 +175,10 @@ static unsigned int contactCount, dockCount, blockedCount, sentCount;
 static unsigned int spreadCount, pinchCount, fiveStarts, fiveToggles;
 static void ReportGestures(void) {
     NSString *summary = [NSString stringWithFormat:
-        @"Gesture starts %u · Dock swipes %u · Filtered %u · Shortcuts sent %u · Spread %u · Pinch %u · Five-finger starts %u · Five-finger toggles %u · Dock zooms %u · Assisted %u",
-        contactCount, dockCount, blockedCount, sentCount, spreadCount, pinchCount, fiveStarts, fiveToggles, dockZoomStarts, assistedToggles];
+        @"Gesture starts %u · Dock swipes %u · Filtered %u · Shortcuts sent %u · Spread %u · Pinch %u · Five-finger starts %u · Five-finger toggles %u · Dock zooms %u · Assisted %u · Mac fallback %u\nThree-finger starts %u · Windows swipes Left %u / Right %u / Up %u / Down %u · Delayed %u",
+        contactCount, dockCount, blockedCount, sentCount, spreadCount, pinchCount, fiveStarts, fiveToggles, dockZoomStarts, assistedToggles, macFallbacks,
+        threeStarts, windowsSwipes[SwipeLeft], windowsSwipes[SwipeRight],
+        windowsSwipes[SwipeUp], windowsSwipes[SwipeDown], focusSkipped];
     [NSUserDefaults.standardUserDefaults setObject:summary forKey:@"GestureStatus"];
 }
 
@@ -180,6 +201,11 @@ static BOOL FilterDockSwipe(int axis, int phase, BOOL remote, BOOL eligible) {
                 (SwipeEnabled(negative) && SwipeEnabled(positive));
         }
         filtered[axis] = remote && eligible && atomic_load(&contactStart) >= macSwitcherUntil && mapped;
+        if (remote && axis != 3 && atomic_load(&splitSwipes)) {
+            NSTimeInterval began = atomic_load(&contactStart);
+            if (fallbackStart == began) filtered[axis] = YES;
+            else if (!filtered[axis]) nativeStart = began;
+        }
         if (remote) {
             dockCount++;
             if (axis == 3 && filtered[axis]) {
@@ -299,7 +325,7 @@ static BOOL ReadExtras(void *device, MTContact *contacts, int count, double time
             if (fabsf(r) > .055f && fabsf(r) > hypotf(x, y) * .6f)
                 action = r > 0 ? ZoomIn : ZoomOut;
             else if (fabsf(x) > .20f && fabsf(x) > fabsf(y) * 2 && fabsf(r) < .04f)
-                action = x > 0 ? Back : Forward;
+                action = x < 0 ? Back : Forward;
         }
     }
     if (action == SwipeCount || !(allowed & (1u << action))) return sent;
@@ -313,6 +339,30 @@ static BOOL ReadExtras(void *device, MTContact *contacts, int count, double time
     return YES;
 }
 
+// Normal four-finger swipes pass straight through to the Dock. If macOS
+// hasn't begun a directional gesture (e.g. five fingers), invoke the
+// matching Mac shortcut once. Natural horizontal swipes move the content.
+static void MacSwipe(Swipe swipe, NSTimeInterval began, pid_t target) {
+    if (!target || target != [controller remotePID] || !atomic_load(&splitSwipes) ||
+        began != atomic_load(&contactStart) || nativeStart == began || fallbackStart == began ||
+        (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & ShortcutModifiers)) return;
+    CGKeyCode key = swipe == SwipeUp ? kVK_UpArrow : swipe == SwipeDown ? kVK_DownArrow :
+                    swipe == SwipeLeft ? kVK_RightArrow : kVK_LeftArrow;
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL,key,true);
+    CGEventRef up = CGEventCreateKeyboardEvent(NULL,key,false);
+    if (down && up) {
+        fallbackStart = began;
+        CGEventSetFlags(down,kCGEventFlagMaskControl | NX_DEVICELCTLKEYMASK);
+        CGEventSetFlags(up,kCGEventFlagMaskControl | NX_DEVICELCTLKEYMASK);
+        CGEventPost(kCGHIDEventTap,down);
+        CGEventPost(kCGHIDEventTap,up);
+        macFallbacks++;
+        ReportGestures();
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+}
+
 static int ReadContacts(void *device, MTContact *contacts, int count,
                         double timestamp, int frame) {
     BOOL extraSent = ReadExtras(device, contacts, count, timestamp);
@@ -324,7 +374,8 @@ static int ReadContacts(void *device, MTContact *contacts, int count,
     static double lastSample;
     static BOOL fired;
     static pid_t gesturePID;
-    if (!contacts || !PinchContactCount(count)) {
+    BOOL split = atomic_load(&splitSwipes);
+    if (!contacts || (!PinchContactCount(count) && !(split && count > 5 && count <= 16))) {
         if (activeDevice == device) {
             atomic_store(&contactCountNow, 0);
             // A brief drop to two contacts can occur when fingertips meet.
@@ -355,6 +406,7 @@ static int ReadContacts(void *device, MTContact *contacts, int count,
             atomic_store(&verticalDirection, 0);
             atomic_store(&contactStart, NSProcessInfo.processInfo.systemUptime);
         }
+        atomic_store(&peakContacts, newGesture ? count : MAX(count,atomic_load(&peakContacts)));
         atomic_store(&contactCountNow, count);
         if (!sawFive && count == 5 && !fired) {
             sawFive = YES;
@@ -370,6 +422,7 @@ static int ReadContacts(void *device, MTContact *contacts, int count,
         dispatch_async(dispatch_get_main_queue(), ^{
             if ([controller remotePID]) {
                 contactCount++;
+                if (count == 3) threeStarts++;
                 ReportGestures();
             }
         });
@@ -411,24 +464,41 @@ static int ReadContacts(void *device, MTContact *contacts, int count,
     BOOL asymmetric = sawFive && span > 0.125f && opposed > 0.012f &&
                       fabsf(dr) > 0.036f && maxTravel < 0.065f;
     BOOL ordinary = fabsf(dr) > PinchDistance && fabsf(dr) > 1.35f * maxTravel;
+    // Three-finger swipes often end as one finger lifts. Only shorten
+    // the travel for a coherent translation, never a pinch or a Mac swipe.
+    BOOL trio = split && count == 3 && atomic_load(&peakContacts) == 3 &&
+                fabsf(dr) < 0.4f * fmaxf(fabsf(dx), fabsf(dy));
+    float distance = trio ? 0.085f : SwipeDistance;
+    float ratio = trio ? 1.30f : AxisRatio;
     if (assisted || (!directional && (fivePinch || asymmetric || ordinary))) {
         swipe = dr > 0 ? SpreadOut : PinchIn;
-    } else if (fabsf(dy) > SwipeDistance && fabsf(dy) > fabsf(dx) * AxisRatio) {
+    } else if (fabsf(dy) > distance && fabsf(dy) > fabsf(dx) * ratio) {
         swipe = dy > 0 ? SwipeUp : SwipeDown;
-    } else if (fabsf(dx) > SwipeDistance && fabsf(dx) > fabsf(dy) * AxisRatio) {
+    } else if (fabsf(dx) > distance && fabsf(dx) > fabsf(dy) * ratio) {
         swipe = dx < 0 ? SwipeLeft : SwipeRight;
     } else {
         return 0;
     }
     int axis = swipe == SwipeUp || swipe == SwipeDown ? 2 :
                swipe == SwipeLeft || swipe == SwipeRight ? 1 : 3;
-    if (!MatchesAxis(axis, count)) return 0;
+    if (split && axis != 3 && atomic_load(&peakContacts) >= 4) {
+        fired = multiFired = YES;
+        NSTimeInterval began = atomic_load(&contactStart);
+        pid_t target = gesturePID;
+        dispatch_async(dispatch_get_main_queue(), ^{ MacSwipe(swipe,began,target); });
+        return 0;
+    }
+    if (!MatchesCurrentGesture(axis, count)) return 0;
     fired = multiFired = YES;
     // Capture this gesture's start before the next contact frame can replace it.
     BOOL fiveDesktop = sawFive && axis == 3;
     NSTimeInterval began = atomic_load(&contactStart);
     pid_t target = gesturePID;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (target && target == [controller remotePID] && began < macSwitcherUntil && axis != 3) {
+            focusSkipped++;
+            ReportGestures();
+        }
         if (target && target == [controller remotePID] && began >= macSwitcherUntil && SwipeEnabled(swipe)) {
             if (fiveDesktop) fiveToggles++;
             if (assisted) assistedToggles++;
@@ -600,7 +670,7 @@ static CGEventRef HandleKey(CGEventTapProxy proxy, CGEventType type,
         int axis = (int)CGEventGetIntegerValueField(event, (CGEventField)123);
         int phase = (int)CGEventGetIntegerValueField(event, (CGEventField)132);
         return FilterDockSwipe(axis, phase, [controller remotePID] != 0,
-                               MatchesAxis(axis, atomic_load(&contactCountNow))) ? NULL : event;
+                               MatchesCurrentGesture(axis, atomic_load(&contactCountNow))) ? NULL : event;
     }
     CGKeyCode key = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
     if (key < 128 && consumed[key]) {
@@ -829,6 +899,7 @@ static NSString *ProfileName(void) {
     if (!pid || !SwipeEnabled(swipe)) return;
     CGEventFlags held = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & ShortcutModifiers;
     sentCount++;
+    if (swipe >= SwipeUp && swipe <= SwipeRight) windowsSwipes[swipe]++;
     if (swipe == SpreadOut) spreadCount++;
     if (swipe == PinchIn) pinchCount++;
     ReportGestures();
@@ -908,7 +979,8 @@ static NSString *ProfileName(void) {
         @"pid": @(NSProcessInfo.processInfo.processIdentifier),
         @"summary": [self statusSummary],
         @"delay": [NSString stringWithFormat:@"Focus delay · %@", self.delayLabel.stringValue],
-        @"swipes": [NSString stringWithFormat:@"Gestures · Desktop 3–5 · Vertical %@ · Horizontal %@ · Up %@ · Down %@ · Left & Right %@ · Spread %@ · Pinch %@",
+        @"swipes": [NSString stringWithFormat:@"Gestures · %@ · Desktop 3–5 · Vertical %@ · Horizontal %@ · Up %@ · Down %@ · Left & Right %@ · Spread %@ · Pinch %@",
+                     atomic_load(&splitSwipes) ? @"Windows 3 / Mac 4+" : @"Standard",
                      CountDescription(atomic_load(&verticalCounts)),
                      CountDescription(atomic_load(&horizontalCounts)),
                      SwipeEnabled(SwipeUp) ? @"on" : @"off",
@@ -1067,7 +1139,19 @@ static NSString *ProfileName(void) {
     [self updateMenu];
 }
 
+- (void)toggleSplit:(NSMenuItem *)item {
+    BOOL split = !atomic_load(&splitSwipes);
+    [NSUserDefaults.standardUserDefaults setBool:split forKey:ProfileKey(SplitKey)];
+    ReadSwipeSettings();
+    item.state = split;
+    [(NSButton *)item.view.subviews.firstObject setState:item.state];
+    NSMenuItem *follow = [item.menu itemWithTitle:@"Follow macOS Swipe Settings"];
+    [(NSButton *)follow.view.subviews.firstObject setEnabled:!split];
+    [self updateMenu];
+}
+
 - (void)toggleFollowMac:(NSMenuItem *)item {
+    if (atomic_load(&splitSwipes)) return;
     BOOL enabled = ![NSUserDefaults.standardUserDefaults boolForKey:ProfileKey(FollowKey)];
     [NSUserDefaults.standardUserDefaults setBool:enabled forKey:ProfileKey(FollowKey)];
     ReadSwipeSettings();
@@ -1085,7 +1169,7 @@ static NSString *ProfileName(void) {
         {SwipeLeft, @"Swipe Left & Right — Switch Desktops"},
         {SpreadOut, @"Spread Out (3–5) — Toggle Desktop"},
         {PinchIn, @"Pinch In (3–5) — Toggle Desktop"},
-        {Back, @"Two-Finger Swipe — Back / Forward"},
+        {Back, @"Two Fingers — Left Back / Right Forward"},
         {ZoomIn, @"Two-Finger Pinch — Zoom"},
         {TapThree, @"Three-Finger Tap — Middle Click"},
         {TapFour, @"Four-Finger Tap — Start Menu"}
@@ -1107,6 +1191,13 @@ static NSString *ProfileName(void) {
         ? NSControlStateValueOn : NSControlStateValueOff;
     follow.toolTip = @"Use macOS finger counts for vertical and horizontal swipes. Uncheck for four-finger directional swipes. Spread and pinch accept three to five contacts.";
     [self addCheckboxToItem:follow];
+    [(NSButton *)follow.view.subviews.firstObject setEnabled:!atomic_load(&splitSwipes)];
+    NSMenuItem *split = [menu addItemWithTitle:@"3 Fingers for Windows, 4+ for Mac"
+        action:@selector(toggleSplit:) keyEquivalent:@""];
+    split.target = self;
+    split.state = atomic_load(&splitSwipes);
+    split.toolTip = @"Use three fingers for enabled Windows swipes in all directions. Four or more stay on the Mac. Spread and pinch are unchanged.";
+    [self addCheckboxToItem:split];
     return menu;
 }
 
@@ -1151,6 +1242,7 @@ static NSString *ProfileName(void) {
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(toggleFollowMac:)) return !atomic_load(&splitSwipes);
     if (item == self.updateItem) return !self.updating;
     return item != self.toggle || self.tap != NULL;
 }

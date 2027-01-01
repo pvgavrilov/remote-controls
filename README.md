@@ -6,7 +6,7 @@ Windows App or another configured remote client is in front. No additional softw
 
 ## Install or update
 
-The [v0.9 ZIP](https://github.com/pvgavrilov/macindows/releases/download/v0.9/Macindows-0.9-macOS-arm64.zip)
+The [v0.10 ZIP](https://github.com/pvgavrilov/macindows/releases/download/v0.10/Macindows-0.10-macOS-arm64.zip)
 contains the compiled app and this guide for **Apple silicon Macs running
 macOS 26 or later**. The app is locally signed and has no Apple notarization.
 macOS may block a downloaded copy from opening.
@@ -36,7 +36,7 @@ the move. If macOS asks, grant permissions to Macindows.
 | Swipe left or right (off by default) | Switch to the Windows desktop in that direction |
 | Spread three to five fingers | Toggle the Windows desktop with Win + D |
 | Pinch three to five fingers | Toggle the Windows desktop with Win + D |
-| Two-finger swipe right / left (optional) | Back / forward with Alt + Left / Right |
+| Two-finger swipe left / right (optional) | Back / forward with Alt + Left / Right |
 | Two-finger spread / pinch (optional) | Zoom in / out one step with Ctrl + Equals / Minus |
 | Three-finger tap (optional) | Middle click at the pointer |
 | Four-finger tap (optional) | Open Start with Ctrl + Escape |
@@ -150,7 +150,15 @@ across restarts and apply the next time Windows App gains focus.
 
 ### Trackpad gestures
 
-Open **Settings → Trackpad Gestures**. **Follow macOS Swipe Settings** reads
+Under **Settings → Trackpad Gestures**, turn on **3 Fingers for Windows,
+4+ for Mac** to split directional swipes for this profile. Enable **Swipe
+Left & Right** to switch Windows desktops with three fingers. Three fingers
+up opens Task View and down sends Escape. Four or more fingers stay on the
+Mac for Spaces, Mission Control and App Exposé. If the Dock hasn't begun a
+swipe, Macindows uses the standard macOS Control + arrow shortcuts. Keep
+those shortcuts enabled. Pinch and spread remain separate.
+
+With the split off, **Follow macOS Swipe Settings** reads
 the directional finger counts on launch and whenever Windows App gains focus.
 Some Macs recognize both three and four fingers. Uncheck it for four-finger
 swipes only. The helper reads local trackpad preferences without changing them.
