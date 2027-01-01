@@ -7,6 +7,7 @@
 #import <Carbon/Carbon.h>
 #import <dlfcn.h>
 #import <math.h>
+#import "Updater.h"
 
 static NSString *const RemoteBundleID = @"com.microsoft.rdc.macos";
 // Keep the original unprefixed settings for existing Windows App users.
@@ -70,6 +71,9 @@ typedef void (*StartDevice)(void *, int);
 @interface Controller : NSObject <NSApplicationDelegate, NSMenuItemValidation>
 @property NSStatusItem *status;
 @property NSMenuItem *toggle;
+@property NSMenuItem *updateItem;
+@property BOOL updating;
+@property BOOL exchanging;
 @property NSButton *delayToggle;
 @property NSTextField *delayLabel;
 @property NSStepper *delayStepper;
@@ -897,7 +901,7 @@ static NSString *ProfileName(void) {
     NSStatusBarButton *button = self.status.button;
     button.image = MenuIcon(self.enabled, !self.tap || !self.devices);
     button.imagePosition = NSImageOnly;
-    button.toolTip = [@"Remote Controls · " stringByAppendingString:self.statusSummary];
+    button.toolTip = [@"Macindows · " stringByAppendingString:self.statusSummary];
     [button setAccessibilityLabel:button.toolTip];
     // Publish only the displayed state, never input events.
     [NSUserDefaults.standardUserDefaults setObject:@{
@@ -922,8 +926,8 @@ static NSString *ProfileName(void) {
 
 - (NSMenuItem *)statusSection {
     NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-    NSString *name = version.length ? [NSString stringWithFormat:@"Remote Controls (v%@)", version]
-                                    : @"Remote Controls";
+    NSString *name = version.length ? [NSString stringWithFormat:@"Macindows (v%@)", version]
+                                    : @"Macindows";
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:name action:NULL keyEquivalent:@""];
     item.enabled = NO;
     NSView *panel = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 174, 79)];
@@ -1147,6 +1151,7 @@ static NSString *ProfileName(void) {
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item == self.updateItem) return !self.updating;
     return item != self.toggle || self.tap != NULL;
 }
 
@@ -1310,29 +1315,119 @@ static NSString *ProfileName(void) {
     [(NSButton *)item.view.subviews.firstObject setState:item.state];
 }
 
+- (void)setUpdateStatus:(NSString *)status {
+    self.updating = status != nil;
+    self.updateItem.title = status ?: @"Check for Updates…";
+}
+
+- (void)finishUpdateWithError:(NSString *)message {
+    [self setUpdateStatus:nil];
+    Notice(@"Couldn’t install the update", message);
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    return self.exchanging ? NSTerminateCancel : NSTerminateNow;
+}
+
+- (void)installCandidate:(NSURL *)candidate at:(NSURL *)current {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *stage = candidate.URLByDeletingLastPathComponent;
+    self.exchanging = YES;
+    [self setUpdateStatus:@"Restarting…"];
+    if (!ExchangeApps(current, candidate)) {
+        self.exchanging = NO;
+        [fm removeItemAtURL:stage error:NULL];
+        [self finishUpdateWithError:@"Couldn’t replace the app. Check that its folder is writable."];
+        return;
+    }
+    NSWorkspaceOpenConfiguration *config = NSWorkspaceOpenConfiguration.configuration;
+    config.createsNewApplicationInstance = YES;
+    config.activates = NO;
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:current configuration:config completionHandler:^(NSRunningApplication *app, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.exchanging = NO;
+            if (!app || error || app.terminated || app.processIdentifier == getpid()) {
+                BOOL restored = ExchangeApps(current, candidate);
+                if (restored) [fm removeItemAtURL:stage error:NULL];
+                else [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[candidate]];
+                [self finishUpdateWithError:restored ? @"The new app couldn’t start. Your previous version was restored." :
+                    [@"The previous version is still available at " stringByAppendingString:candidate.path]];
+                return;
+            }
+            [fm removeItemAtURL:stage error:NULL];
+            [NSApp terminate:nil];
+        });
+    }];
+}
+
+- (void)downloadVersion:(NSString *)version asset:(NSDictionary *)asset {
+    NSURL *current = NSBundle.mainBundle.bundleURL;
+    NSString *link = [NSString stringWithFormat:@"%@download/v%@/%@", ReleasesURL, version, asset[@"name"]];
+    NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:link]
+        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60];
+    [self setUpdateStatus:@"Downloading Update…"];
+    [[NSURLSession.sharedSession downloadTaskWithRequest:request completionHandler:^(NSURL *file, NSURLResponse *response, NSError *error) {
+        if (error || !file || [(NSHTTPURLResponse *)response statusCode] != 200) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self finishUpdateWithError:error.localizedDescription ?: @"The release download failed. Try again later."];
+            });
+            return;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ [self setUpdateStatus:@"Verifying Update…"]; });
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSURL *stage = [current.URLByDeletingLastPathComponent URLByAppendingPathComponent:
+            [@".macindows-update-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+        if (![fm createDirectoryAtURL:stage withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions:@0700} error:NULL]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self finishUpdateWithError:@"Move Macindows to a writable folder, such as Applications in your home folder, then reopen it."];
+            });
+            return;
+        }
+        NSURL *candidate = [stage URLByAppendingPathComponent:@"Macindows.app" isDirectory:YES];
+        NSString *problem = StageUpdate(file, asset, version, current, candidate);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (problem) {
+                [fm removeItemAtURL:stage error:NULL];
+                [self finishUpdateWithError:problem];
+            } else [self installCandidate:candidate at:current];
+        });
+    }] resume];
+}
+
 - (void)checkUpdates:(id)sender {
-    NSURL *url = [NSURL URLWithString:@"https://api.github.com/repos/pvgavrilov/remote-controls/releases/latest"];
+    if (self.updating) return;
+    [self setUpdateStatus:@"Checking for Updates…"];
+    NSURL *url = [NSURL URLWithString:@"https://api.github.com/repos/pvgavrilov/macindows/releases/latest"];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
-    [request setValue:@"Remote-Controls-macOS" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"Macindows-macOS" forHTTPHeaderField:@"User-Agent"];
     [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
         NSString *tag = [json isKindOfClass:NSDictionary.class] ? json[@"tag_name"] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (error || [(NSHTTPURLResponse *)response statusCode] != 200 || ![tag isKindOfClass:NSString.class] || tag.length < 2) {
-                Notice(@"Couldn’t check for updates", error.localizedDescription ?: @"GitHub didn’t return a release. Please try again later.");
+            [self setUpdateStatus:nil];
+            if (error || [(NSHTTPURLResponse *)response statusCode] != 200 || !Matches(tag, @"v[0-9]+([.][0-9]+){1,2}")) {
+                Notice(@"Couldn’t check for updates", error.localizedDescription ?: @"GitHub didn’t return a valid release. Try again later.");
                 return;
             }
             NSString *installed = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-            NSString *version = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
+            NSString *version = [tag substringFromIndex:1];
             BOOL newer = [version compare:installed options:NSNumericSearch] == NSOrderedDescending;
+            NSDictionary *asset = newer ? ReleaseAsset(json, version) : nil;
             NSAlert *alert = [NSAlert new];
-            alert.messageText = newer ? @"Update available" : @"No newer release";
-            alert.informativeText = [NSString stringWithFormat:@"Installed version %@\nLatest GitHub release %@",installed,tag];
-            [alert addButtonWithTitle:@"OK"];
+            alert.messageText = newer ? [@"Macindows " stringByAppendingString:tag] : @"No newer release";
+            NSString *info = [NSString stringWithFormat:@"Installed version %@\nLatest GitHub release %@", installed, tag];
+            if (newer) info = [info stringByAppendingString:asset ?
+                @"\n\nDownload and verify the update, then restart Macindows? Your settings will be kept." :
+                @"\n\nNo compatible Apple silicon download with a checksum is available."];
+            alert.informativeText = info;
+            if (asset) [alert addButtonWithTitle:@"Install & Restart"];
+            [alert addButtonWithTitle:asset ? @"Later" : @"OK"];
             [alert addButtonWithTitle:@"View Release"];
             [NSApp activate];
-            if ([alert runModal] == NSAlertSecondButtonReturn)
-                [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/pvgavrilov/remote-controls/releases/latest"]];
+            NSModalResponse choice = [alert runModal];
+            if (asset && choice == NSAlertFirstButtonReturn) [self downloadVersion:version asset:asset];
+            if (choice == (asset ? NSAlertThirdButtonReturn : NSAlertSecondButtonReturn))
+                [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:[ReleasesURL stringByAppendingString:@"latest"]]];
         });
     }] resume];
 }
@@ -1342,7 +1437,9 @@ static NSString *ProfileName(void) {
     login.target = self;
     login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
     [self addCheckboxToItem:login];
-    [settings addItemWithTitle:@"Check for Updates…" action:@selector(checkUpdates:) keyEquivalent:@""].target = self;
+    self.updateItem = [settings addItemWithTitle:self.updateItem.title ?: @"Check for Updates…"
+                                         action:@selector(checkUpdates:) keyEquivalent:@""];
+    self.updateItem.target = self;
 }
 
 - (void)rebuildSettings {
@@ -1377,7 +1474,7 @@ static NSString *ProfileName(void) {
 }
 
 - (void)openRepository:(id)sender {
-    NSURL *url = [NSURL URLWithString:@"https://github.com/pvgavrilov/remote-controls"];
+    NSURL *url = [NSURL URLWithString:@"https://github.com/pvgavrilov/macindows"];
     if (![NSWorkspace.sharedWorkspace openURL:url]) NSBeep();
 }
 
@@ -1431,7 +1528,7 @@ int main(int argc, const char *argv[]) {
                 [NSRunningApplication runningApplicationWithProcessIdentifier:pid] : nil;
             if (![app.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]
                 || app.terminated || !state[@"summary"]) {
-                fprintf(stderr, "No status available from a running Remote Controls app.\n");
+                fprintf(stderr, "No status available from a running Macindows app.\n");
                 return 1;
             }
             puts([state[@"summary"] UTF8String]);

@@ -1,24 +1,27 @@
-# Remote Controls for Mac
+# Macindows
 
 Use familiar Mac shortcuts and trackpad gestures in a remote Windows session.
-Remote Controls runs in the menu bar and applies remaps only while Microsoft
+Macindows runs in the menu bar and applies remaps only while Microsoft
 Windows App or another configured remote client is in front. No additional software is required on Windows.
 
 ## Install or update
 
-The [v0.8 ZIP](https://github.com/pvgavrilov/remote-controls/releases/download/v0.8/Remote-Controls-0.8-macOS-arm64.zip)
+The [v0.9 ZIP](https://github.com/pvgavrilov/macindows/releases/download/v0.9/Macindows-0.9-macOS-arm64.zip)
 contains the compiled app and this guide for **Apple silicon Macs running
 macOS 26 or later**. The app is locally signed and has no Apple notarization.
 macOS may block a downloaded copy from opening.
 
-1. Quit the previous copy from its menu-bar icon. Unzip the download and
-   replace the app in its existing location. For a first install, move
-   **Remote Controls.app** to Applications.
+**Upgrading from Remote Controls v0.8 or earlier?** Quit Remote Controls,
+install Macindows once using the ZIP, and retire the old copy. Both apps use
+the same settings and should not run together. Check Launch at Login after
+the move. If macOS asks, grant permissions to Macindows.
+
+1. Unzip the download and move **Macindows.app** to Applications.
 2. Open the app and click the window panes icon in the menu bar. A pointer
    means active, pause bars mean disabled, and an exclamation mark means
    an input needs attention.
 3. If the keyboard needs permission, choose **Settings → Check Input Permissions**.
-   Allow Remote Controls in **System Settings → Privacy & Security → Accessibility**
+   Allow Macindows in **System Settings → Privacy & Security → Accessibility**
    and, if prompted, **Input Monitoring**. Quit and reopen the app if needed.
 4. Check that the keyboard and trackpad both show **ready**. Choose **Enable**
    if remapping is paused. Connect to Windows and try **Control + Option + Escape**
@@ -96,7 +99,7 @@ while the selected remote client is active. A custom ⌘Space mapping takes prio
 Hold Command and tap Tab to cycle through Windows apps, then release Command
 to select the app. Redo uses Ctrl + Y, which some Windows programs handle differently.
 
-If the request to exit full screen fails, Remote Controls pauses remapping
+If the request to exit full screen fails, Macindows pauses remapping
 so you can switch back to the Mac. Choose **Enable** to resume.
 
 ### Custom shortcuts and app profiles
@@ -117,9 +120,21 @@ the entire client, including local dialogs. Clients may forward keys differently
 ### Startup and updates
 
 **Settings → Launch at Login** uses macOS Login Items. Approve the item
-in System Settings if requested. **Check for Updates** contacts GitHub
-on demand and compares the latest release with the installed version.
-Choose **View Release** to see the download. Installation is manual.
+in System Settings if requested.
+
+Choose **Settings → Check for Updates**.
+When a newer GitHub release is available, select **Install & Restart** to
+download it and replace the app in its current folder. Choose **Later** to
+skip it or **View Release** to read the release notes. Macindows keeps
+your settings. In-app installation is available starting with v0.9.
+
+The updater needs a writable installation folder and a release ZIP named
+`Macindows-<version>-macOS-arm64.zip`. It verifies the GitHub SHA-256
+digest, app signature, signing certificate, bundle ID and version before
+replacing the app. It restores the previous copy if macOS reports a launch
+failure. A build signed with a different certificate needs a manual update.
+The updater checks for newer version numbers only, so replacing the ZIP for
+an existing tag won’t trigger an update.
 
 ### Focus delay
 
@@ -160,7 +175,7 @@ The focus delay applies to all these gestures. Disabled gestures are left to mac
 From the folder containing the app, run the following command while the app is open.
 
 ```sh
-"Remote Controls.app/Contents/MacOS/RemoteControls" --status
+"Macindows.app/Contents/MacOS/Macindows" --status
 ```
 
 It reports input readiness, remapping status, swipe settings, and gesture counts
@@ -172,14 +187,14 @@ The app does not store keystrokes or individual gesture traces.
 
 ## Build from source
 
-Install Apple's Command Line Tools and clone the [repository](https://github.com/pvgavrilov/remote-controls).
+Install Apple's Command Line Tools and clone the [repository](https://github.com/pvgavrilov/macindows).
 Quit any running copy before rebuilding. From the repository root, use a
 code-signing identity available in your login Keychain.
 
 ```sh
 security find-identity -p codesigning
 SIGNING_IDENTITY="Your code-signing identity" ./build.sh
-open "Remote Controls.app"
+open "Macindows.app"
 ```
 
 The default identity is `Remote Controls Local Signing` if you omit
@@ -197,7 +212,7 @@ include Apple frameworks or SDK headers.
 
 ## Compatibility and credits
 
-Remote Controls is an independent project. Microsoft and Apple do not
+Macindows is an independent project. Microsoft and Apple do not
 sponsor or endorse it. Windows and Microsoft are trademarks of the
 Microsoft group of companies. Mac and macOS are trademarks of Apple Inc.
 
@@ -207,4 +222,4 @@ The gesture filter uses undocumented Dock event fields described by
 
 ## License
 
-Remote Controls is available under the [MIT License](LICENSE).
+Macindows is available under the [MIT License](LICENSE).
