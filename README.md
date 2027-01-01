@@ -6,7 +6,7 @@ Windows App or another configured remote client is in front. No additional softw
 
 ## Install or update
 
-The [v0.10 ZIP](https://github.com/pvgavrilov/macindows/releases/download/v0.10/Macindows-0.10-macOS-arm64.zip)
+The [v0.11 ZIP](https://github.com/pvgavrilov/macindows/releases/download/v0.11/Macindows-0.11-macOS-arm64.zip)
 contains the compiled app and this guide for **Apple silicon Macs running
 macOS 26 or later**. The app is locally signed and has no Apple notarization.
 macOS may block a downloaded copy from opening.
@@ -135,6 +135,14 @@ replacing the app. It restores the previous copy if macOS reports a launch
 failure. A build signed with a different certificate needs a manual update.
 The updater checks for newer version numbers only, so replacing the ZIP for
 an existing tag won’t trigger an update.
+
+### Full-screen menu bar
+
+Turn on **Settings → Delay Full-Screen Menu Bar** to avoid revealing the Mac
+menu bar when reaching for controls at the top of a full-screen remote window.
+Pause at the top for 0.45 seconds to reveal the bar, or hold Option while
+moving to the top for immediate access. Move away or click to cancel the
+pending reveal. This setting is off by default and saved per app profile.
 
 ### Focus delay
 

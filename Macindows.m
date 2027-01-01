@@ -652,8 +652,181 @@ static void FinishModifier(CGEventFlags remaining) {
     bareNavigation = NO;
 }
 
+static NSString *const GuardKey = @"ProtectFullScreenTopEdge";
+static BOOL protectTopEdge;
+static NSTimeInterval allowMenuUntil;
+
+// When AX access is unavailable, match the client's edge-to-edge content
+// plus its separate full-screen title strip. A maximized window alone
+// isn't enough. Only inspect geometry and owner IDs, never window titles.
+static BOOL ClientCoversDisplay(pid_t pid, CGRect display, CGFloat *windowTop) {
+    BOOL strip = NO, content = NO;
+    CGFloat top = 0;
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary *item in windows) {
+        if ([item[(__bridge NSString *)kCGWindowOwnerPID] intValue] != pid) continue;
+        CGRect frame;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)item[(__bridge NSString *)kCGWindowBounds],&frame)) continue;
+        if (fabs(frame.origin.x-display.origin.x)>1 || fabs(frame.size.width-display.size.width)>1) continue;
+        CGFloat inset = CGRectGetMinY(frame)-CGRectGetMinY(display);
+        if (inset < -1 || inset > 80) continue;
+        int layer = [item[(__bridge NSString *)kCGWindowLayer] intValue];
+        if (layer == 0 && fabs(CGRectGetMaxY(frame)-CGRectGetMaxY(display)) <= 1) {
+            content = YES;
+            top = MAX(CGRectGetMinY(display),CGRectGetMinY(frame));
+        }
+        if (frame.size.height >= 16 && frame.size.height <= 90 &&
+            ((layer == 26 && fabs(inset)<=1) || layer == 0)) strip = YES;
+    }
+    if (content && strip) *windowTop = top;
+    return content && strip;
+}
+
+static BOOL FullScreenOnDisplay(pid_t pid, CGRect display, CGFloat *windowTop) {
+    if (!AXIsProcessTrusted()) return ClientCoversDisplay(pid,display,windowTop);
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (!app) return NO;
+    AXUIElementSetMessagingTimeout(app, .12);
+    CFTypeRef window = NULL;
+    AXUIElementCopyAttributeValue(app,kAXFocusedWindowAttribute,&window);
+    CFRelease(app);
+    if (!window) return NO;
+    AXUIElementRef win = (AXUIElementRef)window;
+    AXUIElementSetMessagingTimeout(win,.05);
+    CFTypeRef full = NULL, position = NULL, size = NULL;
+    AXUIElementCopyAttributeValue(win,CFSTR("AXFullScreen"),&full);
+    BOOL valid = full && CFEqual(full,kCFBooleanTrue);
+    if (full) CFRelease(full);
+    if (valid) {
+        CGRect frame;
+        AXUIElementCopyAttributeValue(win,kAXPositionAttribute,&position);
+        AXUIElementCopyAttributeValue(win,kAXSizeAttribute,&size);
+        valid = position && size &&
+            AXValueGetValue((AXValueRef)position,kAXValueCGPointType,&frame.origin) &&
+            AXValueGetValue((AXValueRef)size,kAXValueCGSizeType,&frame.size) &&
+            CGRectContainsPoint(frame,CGPointMake(CGRectGetMidX(display),CGRectGetMidY(display)));
+        if (valid) *windowTop = MAX(CGRectGetMinY(display), CGRectGetMinY(frame));
+        if (position) CFRelease(position);
+        if (size) CFRelease(size);
+    }
+    CFRelease(window);
+    return valid;
+}
+
+static BOOL GuardPoint(CGPoint *point, CGRect display, CGFloat windowTop, CGEventFlags flags, NSTimeInterval now) {
+    // On a notched display the full-screen content can start below
+    // the menu strip. Guard the entire strip, even on a fast pointer jump.
+    CGFloat limit = windowTop + 3;
+    if (point->y < CGRectGetMinY(display) || point->y >= limit) return NO;
+    if (flags & kCGEventFlagMaskAlternate) {
+        allowMenuUntil = now + 1.5;
+        return NO;
+    }
+    if (now < allowMenuUntil) return NO;
+    point->y = limit;
+    return YES;
+}
+
+// Query AX outside the event tap: the client may itself be waiting for
+// the pending pointer event. Keep only full-screen display geometry.
+static pid_t guardPID;
+static CGRect guardDisplay;
+static CGFloat guardTop;
+static NSTimeInterval guardExpires;
+
+static void RefreshGuard(void) {
+    static BOOL busy;
+    pid_t pid = atomic_load(&clientPID);
+    if (!pid || !protectTopEdge || !controller.enabled) { guardPID = 0; return; }
+    if (busy) return;
+    busy = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        CGDirectDisplayID screens[16];
+        uint32_t count = 0;
+        CGRect display = CGRectZero;
+        CGFloat top = 0;
+        CGGetActiveDisplayList(16,screens,&count);
+        for (uint32_t i=0;i<count;i++) {
+            CGRect bounds = CGDisplayBounds(screens[i]);
+            if (FullScreenOnDisplay(pid,bounds,&top)) { display = bounds; break; }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            busy = NO;
+            if (!protectTopEdge || pid != atomic_load(&clientPID)) return;
+            guardPID = CGRectIsEmpty(display) ? 0 : pid;
+            guardDisplay = display;
+            guardTop = top;
+            guardExpires = NSProcessInfo.processInfo.systemUptime + 1;
+        });
+    });
+}
+
+static NSUInteger edgeSequence;
+static BOOL waitingAtEdge, menuAccessible;
+
+static void CancelHover(void) {
+    if (waitingAtEdge) edgeSequence++;
+    waitingAtEdge = NO;
+}
+
+static void GuardMenuBar(CGEventRef event) {
+    if (!protectTopEdge || !controller.enabled || !guardPID || guardPID != atomic_load(&clientPID)) {
+        CancelHover();
+        return;
+    }
+    CGPoint point = CGEventGetLocation(event);
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (now >= guardExpires || !CGRectContainsPoint(guardDisplay,point) || point.y > guardTop + 48) {
+        CancelHover();
+        menuAccessible = NO;
+        allowMenuUntil = 0;
+        return;
+    }
+    if (menuAccessible) return;
+    if (!GuardPoint(&point,guardDisplay,guardTop,CGEventGetFlags(event),now)) {
+        if (now < allowMenuUntil) menuAccessible = YES;
+        if (menuAccessible || point.y > guardTop + 3) CancelHover();
+        return;
+    }
+    // Preserve the event's horizontal movement. Repeated cursor warps
+    // suppress trackpad input, so adjust only this event's vertical position.
+    CGEventSetLocation(event,point);
+    if (waitingAtEdge) return;
+    waitingAtEdge = YES;
+    NSUInteger sequence = ++edgeSequence;
+    pid_t pid = guardPID;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,450*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
+        if (sequence != edgeSequence) return;
+        waitingAtEdge = NO;
+        if (!protectTopEdge || !controller.enabled || pid != guardPID || pid != [controller remotePID] ||
+            NSProcessInfo.processInfo.systemUptime >= guardExpires || NSEvent.pressedMouseButtons) return;
+        CGEventRef cursor = CGEventCreate(NULL);
+        if (!cursor) return;
+        CGPoint current = CGEventGetLocation(cursor);
+        CFRelease(cursor);
+        if (!CGRectContainsPoint(guardDisplay,current) || fabs(current.y - (guardTop + 3)) > 0.5) return;
+        menuAccessible = YES;
+        // Reveal once at the current x, without suppressing real mouse input.
+        current.y = CGRectGetMinY(guardDisplay);
+        CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+        if (!source) return;
+        CGEventSourceSetLocalEventsSuppressionInterval(source,0);
+        CGEventRef reveal = CGEventCreateMouseEvent(source,kCGEventMouseMoved,current,kCGMouseButtonLeft);
+        if (reveal) {
+            CGEventPost(kCGHIDEventTap,reveal);
+            CFRelease(reveal);
+        }
+        CFRelease(source);
+    });
+}
+
 static CGEventRef HandleKey(CGEventTapProxy proxy, CGEventType type,
                             CGEventRef event, void *context) {
+    if (type == kCGEventMouseMoved) {
+        GuardMenuBar(event);
+        return event;
+    }
     static BOOL consumed[128];
     static BOOL consumeEscapeUp, consumeRedoUp;
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
@@ -663,8 +836,10 @@ static CGEventRef HandleKey(CGEventTapProxy proxy, CGEventType type,
         CGEventTapEnable(controller.tap, true);
         return event;
     }
-    if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown)
+    if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown) {
+        CancelHover();
         atomic_fetch_add(&clickSequence, 1);
+    }
     if (type == 30) {
         if (CGEventGetIntegerValueField(event, (CGEventField)110) != 23) return event;
         int axis = (int)CGEventGetIntegerValueField(event, (CGEventField)123);
@@ -968,6 +1143,7 @@ static NSString *ProfileName(void) {
     for (Swipe i = TapThree; i < SwipeCount; i++) if (SwipeEnabled(i)) mask |= 1u << i;
     atomic_store(&extras, mask);
     atomic_store(&clientPID, [self remotePID]);
+    RefreshGuard();
     self.toggle.title = self.enabled ? @"Disable" : @"Enable";
     NSStatusBarButton *button = self.status.button;
     button.image = MenuIcon(self.enabled, !self.tap || !self.devices);
@@ -1202,6 +1378,9 @@ static NSString *ProfileName(void) {
 }
 
 - (void)toggleEnabled:(id)sender {
+    CancelHover();
+    menuAccessible = NO;
+    allowMenuUntil = 0;
     FinishModifier(0);
     self.enabled = !self.enabled;
     [self updateMenu];
@@ -1219,7 +1398,7 @@ static NSString *ProfileName(void) {
     if (!self.tap) {
         self.tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
                                     kCGEventTapOptionDefault,
-                                    CGEventMaskBit(30) | CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) |
+                                    CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(30) | CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) |
                                     CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventLeftMouseDown) |
                                     CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown),
                                     HandleKey, NULL);
@@ -1268,11 +1447,15 @@ static NSString *ProfileName(void) {
 }
 
 - (void)focusChanged:(NSNotification *)notification {
+    CancelHover();
+    menuAccessible = NO;
+    allowMenuUntil = 0;
     NSRunningApplication *app = notification.userInfo[NSWorkspaceApplicationKey];
     BOOL windowsFront = IsClient(app.bundleIdentifier);
     if (windowsFront && ![profileID isEqual:app.bundleIdentifier]) [self selectProfile:app.bundleIdentifier];
     RecordActivation(windowsFront, NSProcessInfo.processInfo.systemUptime);
     atomic_store(&clientPID, [self remotePID]);
+    RefreshGuard();
     if (windowsFront) {
         ReadSwipeSettings();
         [self updateMenu];
@@ -1524,7 +1707,25 @@ static NSString *ProfileName(void) {
     }] resume];
 }
 
+- (void)toggleTopEdge:(NSMenuItem *)item {
+    CancelHover();
+    menuAccessible = NO;
+    allowMenuUntil = 0;
+    protectTopEdge = !protectTopEdge;
+    [NSUserDefaults.standardUserDefaults setBool:protectTopEdge forKey:ProfileKey(GuardKey)];
+    RefreshGuard();
+    item.state = protectTopEdge;
+    [(NSButton *)item.view.subviews.firstObject setState:item.state];
+}
+
 - (void)addExtrasTo:(NSMenu *)settings {
+    protectTopEdge = [NSUserDefaults.standardUserDefaults boolForKey:ProfileKey(GuardKey)];
+    NSMenuItem *edge = [settings addItemWithTitle:@"Delay Full-Screen Menu Bar"
+        action:@selector(toggleTopEdge:) keyEquivalent:@""];
+    edge.target = self;
+    edge.state = protectTopEdge;
+    edge.toolTip = @"Pause at the top for 0.45 seconds to show the Mac menu bar. Hold Option to show it immediately.";
+    [self addCheckboxToItem:edge];
     NSMenuItem *login = [settings addItemWithTitle:@"Launch at Login" action:@selector(toggleLogin:) keyEquivalent:@""];
     login.target = self;
     login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
@@ -1608,6 +1809,9 @@ static NSString *ProfileName(void) {
     ReportGestures();
     [self startTrackpad];
     [self startKeyboard];
+    [NSTimer scheduledTimerWithTimeInterval:.35 repeats:YES block:^(NSTimer *timer) {
+        RefreshGuard();
+    }];
 }
 @end
 
